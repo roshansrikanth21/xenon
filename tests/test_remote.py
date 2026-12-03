@@ -56,8 +56,20 @@ class ServerTests(unittest.TestCase):
     def test_guessing_is_rate_limited(self):
         for _ in range(remote.MAX_FAILS_PER_MIN):
             self.post("pause", "bad")
-        # even the right key is refused while blocked
-        self.assertEqual(self.post("pause", "k" * 43)[0], 401)
+        # even the right key is refused while blocked, with 429 so pages back off
+        self.assertEqual(self.post("pause", "k" * 43)[0], 429)
+
+    def test_missing_key_is_not_a_guess(self):
+        # a keyless tab polling forever must not lock out the real clients
+        for _ in range(remote.MAX_FAILS_PER_MIN * 3):
+            self.assertEqual(self.post("pause", "")[0], 401)
+        self.assertEqual(self.post("pause", "k" * 43)[0], 200)
+
+    def test_tunnel_guessing_does_not_lock_out_the_laptop(self):
+        for _ in range(remote.MAX_FAILS_PER_MIN):
+            self.assertFalse(self.server.check_key("bad", tunnel=True))
+        self.assertEqual(self.server.key_result("k" * 43, tunnel=True), 429)
+        self.assertTrue(self.server.check_key("k" * 43))
 
     def test_page_is_served_without_the_key_and_carries_no_secret(self):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=5) as r:

@@ -282,6 +282,10 @@ export default function create(ctx) {
 
   // ---- state --------------------------------------------------------------------------------
   let exploded = false, explodeAmt = 0, hovered = null, charge = .8, flick = 1, flickT = 0;
+  // Continuous explode "dial": while a fist twists or two fists stretch apart,
+  // the parts follow the hands (0 assembled .. 1 exploded) instead of jumping;
+  // letting go commits to whichever side of half-way the dial is on.
+  let dial = null, dialShown = 0, accord = null;
   const drags = {};      // hand index -> {part, offset, goal}
   const TILT = {home: [D(6), D(-16)], exp: [D(14), D(-40)]};
 
@@ -291,7 +295,7 @@ export default function create(ctx) {
   }
   function releaseAll() { Object.keys(drags).forEach(k => delete drags[k]); }
   function setExploded(on, quiet) {
-    exploded = on; releaseAll();
+    exploded = on; releaseAll(); dial = null; if (accord) accord.done = true;   // a committed explode ends this stretch
     parts.forEach(p => {
       tween(p, on ? p.expP : p.homeP, on ? p.expQ : p.homeQ, staggerDelay(p.def.order, parts.length, on), on ? 1.05 : .9);
       p.state = on ? 'slot' : 'home';
@@ -301,7 +305,7 @@ export default function create(ctx) {
   }
   function run(action) { if (action === 'explode') setExploded(true); else if (action === 'assemble') setExploded(false); }
   function resetAll() {
-    exploded = false; explodeAmt = 0; hovered = null; releaseAll();
+    exploded = false; explodeAmt = 0; hovered = null; releaseAll(); dial = null; accord = null;
     reactor.position.set(...BASE_POS); reactor.rotation.set(0, 0, 0); reactor.scale.setScalar(BASE_SCALE); delete reactor.userData._base;
     tilt.rotation.set(TILT.home[0], TILT.home[1], 0);
     parts.forEach(p => { p.tw = null; p.state = 'home'; p.hover = 0; p.flash = 0; p.pulse = 0; p.shown = -1; p.obj.position.copy(p.homeP); p.obj.quaternion.copy(p.homeQ); p.obj.scale.setScalar(1);
@@ -365,6 +369,18 @@ export default function create(ctx) {
     palmsApart: safe(() => run(gestureAction(exploded, 'palmsApart'))),
     clap: safe(() => run(gestureAction(exploded, 'clap'))),
     twist: safe(dir => run(gestureAction(exploded, 'twist', dir))),
+    // main.js: skip wrist rotation of the held reactor; here a wrist turn means explode/assemble
+    twistOwnsRotation: true,
+    // Optional mode hook (main.js forwards hands' 'twistMove'): accum is the
+    // wrist turn since the fist settled, in radians, CCW negative. 0.9 rad is
+    // where the discrete 'twist' fires, so the dial reaches the end exactly then.
+    twistMove: safe((dAngle, total, accum) => {
+      const hs = ctx.hands() || [];
+      if (hs.length !== 1 || Object.keys(drags).length) return;
+      if (Math.abs(accum) < .12) { dial = null; return; }     // dead zone: a steady fist is not a twist
+      dial = THREE.MathUtils.clamp((exploded ? 1 : 0) - accum / .9, 0, 1);
+    }),
+    twistEnd: safe(() => { if (dial === null) return; const on = dial > .5; dial = null; if (on !== exploded) setExploded(on); else setExploded(on, true); }),
     key: k => { if (k !== 'e') return false; try { run(gestureAction(exploded, 'key')); } catch (e) { console.error(e); } return true; },
     menu: () => [
       {label: exploded ? 'ASSEMBLE' : 'EXPLODE', run: safe(() => setExploded(!exploded))},
@@ -380,8 +396,27 @@ export default function create(ctx) {
         else if (fists.length === 1 && hs.length === 1) cue = {title: 'TWIST', lines: ['CCW: EXPLODE', 'CW: ASSEMBLE']};
         if (ctx.cue) ctx.cue(cue);
       } catch (e) {}
+      // fist accordion: two fists, the gap between them is the dial
+      try {
+        const hs = ctx.hands() || [];
+        if (hs.length === 2 && hs[0].fist && hs[1].fist && !Object.keys(drags).length) {
+          const g = Math.hypot(hs[0].centerScreen.x - hs[1].centerScreen.x, hs[0].centerScreen.y - hs[1].centerScreen.y);
+          if (!accord) accord = {g0: Math.max(40, g), base: exploded};
+          // once fistsApart has committed, wait for the fists to open before dialling again
+          if (!accord.done) {
+            const r = g / accord.g0;
+            // apart from assembled: 1.0x -> 0, 1.6x -> 1 (fistsApart fires at 1.6x); together from exploded: 1.0x -> 1, 0.6x -> 0
+            const v = accord.base ? 1 - (1 - r) / .4 : (r - 1) / .6;
+            if (Math.abs(v - (accord.base ? 1 : 0)) > .05) dial = THREE.MathUtils.clamp(v, 0, 1);
+          }
+        } else if (accord) {
+          const was = accord; accord = null;
+          if (dial !== null) { const on = dial > .5; dial = null; setExploded(on, on === was.base); }
+        }
+      } catch (e) {}
       const k6 = 1 - Math.exp(-dt * 6);
-      explodeAmt += ((exploded ? 1 : 0) - explodeAmt) * (1 - Math.exp(-dt * 3));
+      if (dial !== null) dialShown += (dial - dialShown) * Math.min(1, dt * 14); else dialShown = explodeAmt;
+      explodeAmt += ((dial !== null ? dial : exploded ? 1 : 0) - explodeAmt) * (1 - Math.exp(-dt * (dial !== null ? 12 : 3)));
       const tx = TILT.home[0] + (TILT.exp[0] - TILT.home[0]) * explodeAmt, ty = TILT.home[1] + (TILT.exp[1] - TILT.home[1]) * explodeAmt;
       tilt.rotation.x += (tx + Math.sin(t * .4) * .02 - tilt.rotation.x) * k6; tilt.rotation.y += (ty + Math.sin(t * .27) * .03 - tilt.rotation.y) * k6;
       tilt.position.y = Math.sin(t * .8) * .035;
@@ -391,6 +426,11 @@ export default function create(ctx) {
       parts.forEach(p => {
         const d = dragged.has(p) ? Object.values(drags).find(x => x.part === p) : null;
         if (d) { p.obj.position.lerp(d.goal, kDrag); p.obj.quaternion.slerp(p.expQ, k6 * .3); }
+        else if (dial !== null && p.state !== 'free') {
+          // follow the dial: every part on its own path between home and its exploded slot
+          p.tw = null; const e = easeInOutCubic(dialShown);
+          tmpV.lerpVectors(p.homeP, p.expP, e); p.obj.position.lerp(tmpV, kDrag); p.obj.quaternion.slerpQuaternions(p.homeQ, p.expQ, e);
+        }
         else if (p.tw) {
           const w = p.tw; w.el += dt; const u = (w.el - w.delay) / w.dur;
           if (u > 0) { const e = easeInOutCubic(u); p.obj.position.lerpVectors(w.fromP, w.toP, e); p.obj.quaternion.slerpQuaternions(w.fromQ, w.toQ, e); }

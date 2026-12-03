@@ -1,48 +1,13 @@
 import unittest
 
+from fixtures import FailingVision, FakeCapture, FakeUiAutomation, FakeVision
+
 from xenon.screen import (
     CapturedFrame,
     ScreenObserver,
     UiControl,
     WindowSnapshot,
 )
-
-
-class FakeUiAutomation:
-    def __init__(self, snapshot: WindowSnapshot) -> None:
-        self.snapshot = snapshot
-        self.calls = 0
-
-    def foreground_window(self) -> WindowSnapshot:
-        self.calls += 1
-        return self.snapshot
-
-
-class FakeVision:
-    def __init__(self, response: str = "vision context") -> None:
-        self.response = response
-        self.calls = 0
-        self.frames: list[CapturedFrame | None] = []
-
-    def describe(self, frame: CapturedFrame | None, snapshot: WindowSnapshot) -> str:
-        self.calls += 1
-        self.frames.append(frame)
-        return self.response
-
-
-class FailingVision:
-    def describe(self, frame: CapturedFrame | None, snapshot: WindowSnapshot) -> str:
-        raise RuntimeError("model offline")
-
-
-class FakeCapture:
-    def __init__(self, frame: CapturedFrame) -> None:
-        self.frame = frame
-        self.calls = 0
-
-    def capture_foreground(self) -> CapturedFrame:
-        self.calls += 1
-        return self.frame
 
 
 class ScreenObserverTests(unittest.TestCase):

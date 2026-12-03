@@ -11,6 +11,7 @@
 //   doublePinch                          {hand}          two quick pinches
 //   fistStart / fistMove / fistEnd       {hand, dx, dy, dAngle}
 //   twist                                {dir: +1 clockwise | -1 counter}
+//   twistMove                            {hand, dAngle, total}  continuous wrist turn while a fist is held
 //   flick                                {hand, vx, vy}  pointing finger flicked
 //   resize                               {ratio}         both hands pinching
 //   clap                                 {}
@@ -88,46 +89,83 @@ export class Hands {
   }
 
   // Feed one MediaPipe result. now = ms.
+  //
+  // MediaPipe's landmark array is ordered per frame, not per hand: when one
+  // hand leaves, the other can move from index 1 to index 0 and would inherit
+  // the first hand's pinch or fist (dropping whatever it held). So each hand
+  // is matched to a stable slot (h.i, 0 or 1) by nearest wrist to where that
+  // slot's hand was last seen, with handedness as a tie-breaker.
   update(result, now) {
     const lms = (result && result.landmarks) || [];
     const handed = (result && (result.handedness || result.handednesses)) || [];
-    const hands = lms.map((lm, i) => {
-      const h = this.pose(lm, handed[i] && handed[i][0] && handed[i][0].categoryName, this.prev[i] || {});
+    const raw = lms.slice(0, 2).map((lm, k) => ({ lm, handed: handed[k] && handed[k][0] && handed[k][0].categoryName }));
+    const slots = this.assign(raw);
+    const hands = raw.map((r, k) => {
+      const i = slots[k], p = this.prev[i] || {};
+      const h = this.pose(r.lm, r.handed, p);
       h.i = i;
       h.screen = this.toScreen(h.tip);
       h.centerScreen = this.toScreen(h.center);
       return h;
-    });
+    }).sort((a, b) => a.i - b.i);
     this.hands = hands;
 
-    hands.forEach((h, i) => this.single(h, this.prev[i] || (this.prev[i] = {}), now));
-    for (let i = hands.length; i < 2; i++) {          // a hand left the picture
+    const seen = new Set(hands.map(h => h.i));
+    hands.forEach(h => this.single(h, this.prev[h.i] || (this.prev[h.i] = {}), now));
+    for (let i = 0; i < 2; i++) {                   // a hand left the picture
+      if (seen.has(i)) continue;
       const p = this.prev[i];
-      // A real tracker drops a fast-moving hand for a frame or two; keep a
-      // pinch or fist alive through 3 missing frames before ending it.
-      if (p && (p.pinch || p.fist) && (p.lost = (p.lost || 0) + 1) <= 3) continue;
-      if (p && p.pinch) this.emit('pinchEnd', { hand: p.last });
-      if (p && p.fist) this.emit('fistEnd', { hand: p.last });
+      if (!p || !p.last) continue;
+      // A real tracker drops a fast-moving hand for a frame or two; keep the
+      // slot (and any pinch or fist) alive through 3 missing frames.
+      if ((p.lost = (p.lost || 0) + 1) <= 3) continue;
+      if (p.pinch) this.emit('pinchEnd', { hand: p.last });
+      if (p.fist) this.emit('fistEnd', { hand: p.last });
       this.prev[i] = {};
     }
     this.pairs(hands, now);
     return hands;
   }
 
+  // Slot per detected hand: try every assignment, keep the cheapest. Cost is
+  // wrist distance (camera units) to the slot's last hand plus a penalty when
+  // handedness disagrees; an empty slot costs a flat 0.35 so a new hand takes
+  // a free slot instead of stealing a tracked one that is a bit far away.
+  assign(raw) {
+    const cost = (r, i) => {
+      const last = this.prev[i] && this.prev[i].last;
+      if (!last) return 0.35;
+      const w = r.lm[0], lw = last.lm[0];
+      return Math.hypot(w.x - lw.x, w.y - lw.y) + (r.handed && last.handed && r.handed !== last.handed ? 0.2 : 0);
+    };
+    if (raw.length === 0) return [];
+    if (raw.length === 1) return [cost(raw[0], 0) <= cost(raw[0], 1) ? 0 : 1];
+    return cost(raw[0], 0) + cost(raw[1], 1) <= cost(raw[0], 1) + cost(raw[1], 0) ? [0, 1] : [1, 0];
+  }
+
+  // 0..1 progress of the current pinch towards pinchHold (for a progress ring).
+  holdProgress(i) {
+    const p = this.prev[i];
+    if (!p || !p.pinch || p.held || !p.holdFrom) return 0;
+    return Math.min(1, (this._now - p.holdFrom) / 800);
+  }
+
   single(h, p, now) {
-    p.lost = 0;
+    p.lost = 0; this._now = now;
+    if (!p.bornAt) p.bornAt = now;
     const sx = h.screen.x, sy = h.screen.y;
     // ---- pinch: start / move / hold / end, and double pinch
     if (h.pinch && !p.pinch) {
-      p.pinchAt = now; p.pinchFrom = { x: sx, y: sy }; p.held = false;
+      p.pinchAt = now; p.holdFrom = now; p.pinchFrom = { x: sx, y: sy }; p.held = false;
       if (now - (this.lastPinchAt[h.i] || 0) < 380) this.emit('doublePinch', { hand: h });
       this.lastPinchAt[h.i] = now;
       this.emit('pinchStart', { hand: h });
     } else if (h.pinch && p.pinch) {
       this.emit('pinchMove', { hand: h });
       const still = Math.hypot(sx - p.pinchFrom.x, sy - p.pinchFrom.y) < 28;
-      if (!p.held && still && now - p.pinchAt > 800) { p.held = true; this.emit('pinchHold', { hand: h }); }
-      if (!still) p.pinchFrom = { x: sx, y: sy, moved: true };
+      if (!p.held && still && now - p.holdFrom > 800) { p.held = true; this.emit('pinchHold', { hand: h }); }
+      // moving restarts the hold: a hold means "held still", not "pinched long"
+      if (!still) { p.pinchFrom = { x: sx, y: sy, moved: true }; p.holdFrom = now; }
     } else if (!h.pinch && p.pinch) {
       this.emit('pinchEnd', { hand: h, quick: now - p.pinchAt < 450 });
     }
@@ -140,7 +178,7 @@ export class Hands {
     if (fistHeld) { /* keep holding; no movement this frame */ }
     else if (h.fist) {
       const c = h.centerScreen;
-      if (!p.fist) { p.fistFrom = c; p.twistAnchor = c; p.fistAngle = h.angle; p.twistAcc = 0; this.emit('fistStart', { hand: h }); }
+      if (!p.fist) { p.fistFrom = c; p.twistAnchor = c; p.fistAngle = h.angle; p.twistAcc = 0; p.twistTotal = 0; this.emit('fistStart', { hand: h }); }
       else {
         let dA = h.angle - p.angleLast; if (dA > Math.PI) dA -= 2 * Math.PI; if (dA < -Math.PI) dA += 2 * Math.PI;
         if (this.mirror) dA = -dA;
@@ -151,6 +189,9 @@ export class Hands {
         const handPx = h.size * this.view.h;
         if (Math.hypot(c.x - p.twistAnchor.x, c.y - p.twistAnchor.y) > handPx * 0.6) { p.twistAnchor = c; p.twistAcc = 0; }
         else p.twistAcc += dA;
+        // continuous twist for dials (explode amount etc.); 'twist' below stays the discrete step
+        p.twistTotal = (p.twistTotal || 0) + dA;
+        this.emit('twistMove', { hand: h, dAngle: dA, total: p.twistTotal, accum: p.twistAcc });
         if (Math.abs(p.twistAcc) > 0.9) { this.emit('twist', { dir: p.twistAcc > 0 ? 1 : -1 }); p.twistAcc = 0; p.twistAnchor = c; }
       }
       p.lastC = c;
@@ -164,13 +205,25 @@ export class Hands {
       }
     }
     p.lastTip = { x: sx, y: sy }; p.lastTipAt = now;
-    // ---- palm flip (up / down), debounced
-    if (h.palm) {
-      const up = h.palmUp;
-      if (p.palmUp === undefined) p.palmUp = false;   // a fresh hand counts as palm down, so showing it palm up flips
-      if (up !== p.palmUp) { p.flipCount = (p.flipCount || 0) + 1; if (p.flipCount > 6) { p.palmUp = up; p.flipCount = 0; this.emit('palmFlip', { up, hand: h }); } }
-      else p.flipCount = 0;
-    }
+    // ---- palm flip (up / down)
+    // Tri-state: up above 0.6, down below 0.3, and a neutral band between that
+    // never changes anything (a tilted hand used to flicker across one bar).
+    // A new state must hold 100 ms, and it only counts as a flip when the hand
+    // was in the opposite state within the last 0.8 s; a slow drift just
+    // updates the state silently. A hand in its first 300 ms never flips: it
+    // has no "before", so showing it palm up is not a flip.
+    const ps = h.palm ? (h.up > 0.6 ? 'up' : h.up < 0.3 ? 'down' : null) : null;
+    if (ps) {
+      if (ps === p.palmState) { p.palmSeenAt = now; p.palmCand = null; }
+      else if (p.palmCand !== ps) { p.palmCand = ps; p.palmCandAt = now; }
+      else if (now - p.palmCandAt >= 100) {
+        const quick = p.palmState && now - (p.palmSeenAt || 0) < 800 + 100;
+        const settled = now - p.bornAt > 300;
+        p.palmState = ps; p.palmSeenAt = now; p.palmCand = null;
+        if (quick && settled) this.emit('palmFlip', { up: ps === 'up', hand: h });
+      }
+    } else p.palmCand = null;
+    p.palmUp = p.palmState === 'up';
     p.angleLast = h.angle;
     p.pinch = h.pinch; p.fist = h.fist || fistHeld; p.palm = h.palm; p.last = h;
   }

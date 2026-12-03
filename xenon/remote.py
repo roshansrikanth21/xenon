@@ -107,19 +107,34 @@ class RemoteServer:
         self._handle = handle
         self._key = key
         self._status = status or (lambda: {})
-        self._limiter = _Limiter()
+        self._limiter = _Limiter()             # laptop (localhost) callers
+        self._tunnel_limiter = _Limiter()      # callers relayed by cloudflared
         self._lock = threading.Lock()          # one command at a time
         self.port = port
         self._server: ThreadingHTTPServer | None = None
 
-    def check_key(self, given: str | None) -> bool:
+    def check_key(self, given: str | None, tunnel: bool = False) -> bool:
+        return self.key_result(given, tunnel) == 200
+
+    def key_result(self, given: str | None, tunnel: bool = False) -> int:
+        """200 ok, 401 wrong or missing key, 429 too many wrong guesses.
+
+        A missing or empty key is a plain 401 and is not counted: it can
+        never match, so it is no guess, and counting it let one keyless
+        laptop tab (a bookmark, a new window) lock out every client. Local
+        and tunnel callers have their own limiters for the same reason: a
+        stale tab on the laptop must not lock out the phone, and a guesser
+        on the tunnel must not lock out the laptop."""
+        if not given:
+            return 401
+        limiter = self._tunnel_limiter if tunnel else self._limiter
         now = time.monotonic()
-        if self._limiter.blocked(now):
-            return False
-        ok = bool(given) and hmac.compare_digest(str(given).encode(), self._key.encode())
-        if not ok:
-            self._limiter.fail(now)
-        return ok
+        if limiter.blocked(now):
+            return 429
+        if hmac.compare_digest(str(given).encode(), self._key.encode()):
+            return 200
+        limiter.fail(now)
+        return 401
 
     def run_command(self, text: str) -> tuple[int, dict]:
         text = " ".join(str(text or "").split())[:MAX_TEXT]
@@ -151,6 +166,14 @@ class RemoteServer:
                 self.send_header("Content-Security-Policy", csp)
                 self.end_headers()
                 self.wfile.write(body)
+
+            def _key_ok(self) -> bool:
+                code = server.key_result(self.headers.get("X-Xenon-Key"), self._via_tunnel())
+                if code == 200:
+                    return True
+                # 429 tells a page to back off instead of retrying into the limiter.
+                self._send(code, b'{"error":"key"}' if code == 401 else b'{"error":"slow down"}')
+                return False
 
             def _via_tunnel(self) -> bool:
                 # cloudflared adds these to every request it relays.
@@ -202,8 +225,7 @@ class RemoteServer:
                         return
                     self._send(200, _static("hud.html").encode("utf-8"), "text/html; charset=utf-8", HUD_CSP)
                 elif self.path.startswith("/api/status"):
-                    if not server.check_key(self.headers.get("X-Xenon-Key")):
-                        self._send(401, b'{"error":"key"}')
+                    if not self._key_ok():
                         return
                     self._send(200, json.dumps(server._status()).encode())
                 else:
@@ -213,8 +235,7 @@ class RemoteServer:
                 if not self.path.startswith("/api/cmd"):
                     self._send(404, b'{"error":"not found"}')
                     return
-                if not server.check_key(self.headers.get("X-Xenon-Key")):
-                    self._send(401, b'{"error":"key"}')
+                if not self._key_ok():
                     return
                 try:
                     size = min(int(self.headers.get("Content-Length") or 0), 4096)

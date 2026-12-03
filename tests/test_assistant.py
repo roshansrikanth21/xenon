@@ -9,15 +9,7 @@ from xenon.memory import MemoryHit
 from xenon.screen import ScreenContext
 from xenon.skills import Skill
 
-
-class FakeObserver:
-    def __init__(self, context: ScreenContext) -> None:
-        self.context = context
-        self.calls = 0
-
-    def observe(self) -> ScreenContext:
-        self.calls += 1
-        return self.context
+from fixtures import FakeObserver
 
 
 class FakeMemory:

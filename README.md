@@ -115,8 +115,10 @@ Implemented and covered by tests:
 - End-to-end CLI tests that drive the real HTTP request path against a local
   OpenAI-compatible stub, so command wiring cannot silently break.
 
-Not built yet: a tray icon and global hotkey, and an always-listening service
-that keeps the microphone and screen adapter warm between commands.
+The orb (`xenon orb`) adds a tray icon, global hotkeys (Ctrl+Alt+X ask,
+Ctrl+Alt+V voice) and start-at-sign-in; voice keeps the model, microphone and
+screen adapter warm between commands. After `pip install -e .` the same
+commands are also available as plain `xenon ...`.
 
 ## Daily use
 
@@ -181,7 +183,7 @@ Typical results:
 - `focus_window` matches on window titles, so two windows of the same app with the
   same title are ambiguous. Xenon refuses to type if focus moved after the focus
   step, but it cannot tell two identically titled windows apart.
-- `voice` now opens a small always-on-top status window (listening / heard / working / speaking); there is still no tray icon or global hotkey, so start it from a terminal.
+- `voice` opens a small always-on-top status window (listening / heard / working / speaking). There is no installer or `.exe` yet: install with `pip install -e .` and start the orb from the Startup shortcut or a terminal.
 - This has only run on one Windows 11 machine, with an English wake word.
 
 ## Quick start

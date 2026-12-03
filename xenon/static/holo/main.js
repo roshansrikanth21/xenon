@@ -42,9 +42,20 @@ const QUALITY = {
   safe: {ratio: 0.8, delegate: 'CPU', cam: {width: 640, height: 360}},
 };
 const S = {
-  quality: params.get('quality') || 'auto', mirror: true, depthInvert: false, bw: true, dim: false,
+  quality: 'auto', mirror: true, depthInvert: false, bw: true, dim: 0,     // dim: 0..100 %
   labels: true, skeleton: true, occlusion: true, debug: false, camIndex: 0,
 };
+// Settings survive a reload (debug does not: it is a tuning tool, not a preference).
+// localStorage can throw (privacy mode, storage full), so every touch is guarded.
+const SAVED = ['quality', 'mirror', 'depthInvert', 'bw', 'dim', 'labels', 'skeleton', 'occlusion', 'camIndex'];
+try {
+  const got = JSON.parse(localStorage.getItem('xenon.holo.settings') || '{}');
+  for (const k of SAVED) if (k in got && typeof got[k] === typeof S[k]) S[k] = got[k];
+  if (got.dim === true) S.dim = 60;                         // older boolean DIM toggle
+  S.dim = Math.max(0, Math.min(100, Math.round(+S.dim || 0)));
+} catch (e) {}
+if (params.get('quality')) S.quality = params.get('quality');
+function saveSettings() { try { const o = {}; for (const k of SAVED) o[k] = S[k]; localStorage.setItem('xenon.holo.settings', JSON.stringify(o)); } catch (e) {} }
 function qualityName() {
   if (QUALITY[S.quality]) return S.quality;
   const cores = navigator.hardwareConcurrency || 4;
@@ -74,6 +85,7 @@ const loadModel = url => (modelCache[url] ||= gltf.loadAsync(url));
 // ---- Xenon link -----------------------------------------------------------------------
 let status = {};
 async function xenon(text) {
+  if (!key) return 'Open Holo from the Xenon tray to link it to Xenon.';
   try {
     const r = await fetch('/api/cmd', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Xenon-Key': key}, body: JSON.stringify({text})});
     const reply = r.ok ? (await r.json()).reply : 'Xenon did not answer.';
@@ -81,10 +93,22 @@ async function xenon(text) {
     return reply;
   } catch (e) { return 'Xenon is not reachable.'; }
 }
+// Status polling. Without a key nothing is sent at all (an empty key can never match). On 401
+// polling stops: the key is wrong and retrying only feeds the server's guess limiter. On 429
+// or a network error it backs off exponentially instead of hammering every 1.5 s.
+let pollT = 0, pollDelay = 1500, pollDead = !key;
 async function poll() {
-  try { const r = await fetch('/api/status', {headers: {'X-Xenon-Key': key}}); if (r.ok) status = await r.json(); } catch (e) {}
+  clearTimeout(pollT);
+  if (pollDead) return;
+  try {
+    const r = await fetch('/api/status', {headers: {'X-Xenon-Key': key}});
+    if (r.ok) { status = await r.json(); pollDelay = 1500; }
+    else if (r.status === 401) { pollDead = true; return; }
+    else pollDelay = Math.min(pollDelay * 2, 60000);
+  } catch (e) { pollDelay = Math.min(pollDelay * 2, 60000); }
+  pollT = setTimeout(poll, pollDelay);
 }
-poll(); setInterval(poll, 1500);
+poll();
 
 // ---- HUD pieces: toast, card, tray, menu ----------------------------------------------------
 let toastT = 0;
@@ -168,8 +192,13 @@ function openMenu(at) {
 function closeMenu() { $('menu').classList.remove('on'); menuOpen = false; }
 
 // Anything on the HUD with data-act can be "pinched" (or clicked).
-function act(el) {
+function act(el, x) {
   const a = el.dataset.act;
+  if (a === 'dim') {
+    // a slider that works by pinch as well as click: where along the bar you touch is the level
+    const r = el.getBoundingClientRect(), f = x == null ? (S.dim ? 0 : .6) : (x - r.left) / Math.max(1, r.width);
+    S.dim = Math.max(0, Math.min(100, Math.round(f * 20) * 5)); saveSettings(); paintSettings(); return true;
+  }
   if (a === 'menu') { const it = $('menu')._items[+el.dataset.i]; it && it.run(); if (menuOpen && a === 'menu') closeMenu(); return true; }
   if (a === 'close-card') { closeCard(); return true; }
   if (a === 'chip') { mode && mode.chip && mode.chip(+el.dataset.i); return true; }
@@ -179,7 +208,7 @@ function act(el) {
   if (a === 'settings-toggle') { document.querySelector('.settings').classList.toggle('open'); return true; }
   return false;
 }
-document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el) act(el); });
+document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el) act(el, e.clientX); });
 addEventListener('dblclick', e => { if (!e.target.closest('[data-act]')) openMenu({x: e.clientX, y: e.clientY}); });
 function hudAt(x, y) { const el = document.elementFromPoint(x, y); return el && el.closest('[data-act]'); }
 
@@ -188,24 +217,28 @@ function setting(s) {
   if (s === 'mirror') { S.mirror = !S.mirror; hands.mirror = S.mirror; }
   if (s === 'invert') S.depthInvert = !S.depthInvert;
   if (s === 'bw') S.bw = !S.bw;
-  if (s === 'dim') S.dim = !S.dim;
+  if (s === 'dim') S.dim = S.dim ? 0 : 60;
   if (s === 'labels') S.labels = !S.labels;
   if (s === 'skeleton') S.skeleton = !S.skeleton;
   if (s === 'occlusion') S.occlusion = !S.occlusion;
   if (s === 'debug') S.debug = !S.debug;
   if (s === 'camera') nextCamera();
-  if (s === 'lower') { const order = ['high', 'medium', 'low', 'safe']; S.quality = order[Math.min(3, order.indexOf(qualityName()) + 1)]; applyRatio(); restartTracking(); closeCard(); toast('QUALITY · ' + S.quality.toUpperCase()); }
-  if (s === 'quality') { const order = ['auto', 'high', 'medium', 'low', 'safe']; S.quality = order[(order.indexOf(S.quality) + 1) % order.length]; applyRatio(); restartTracking(); }
-  paintSettings();
+  if (s === 'lower') { const order = ['high', 'medium', 'low', 'safe']; S.quality = order[Math.min(3, order.indexOf(qualityName()) + 1)]; closeCard(); toast('QUALITY · ' + S.quality.toUpperCase()); applyQuality(); }
+  if (s === 'quality') { const order = ['auto', 'high', 'medium', 'low', 'safe']; S.quality = order[(order.indexOf(S.quality) + 1) % order.length]; applyQuality(); }
+  saveSettings(); paintSettings();
 }
-const videoFilter = () => (S.bw ? 'grayscale(1) contrast(1.15) sepia(.35) hue-rotate(150deg) ' : '') + `brightness(${S.dim ? 0.18 : 0.42})`;
+// dim 0% is the normal see-through brightness (0.42), 100% nearly black (0.04)
+const videoFilter = () => (S.bw ? 'grayscale(1) contrast(1.15) sepia(.35) hue-rotate(150deg) ' : '') + `brightness(${(0.42 - S.dim / 100 * 0.38).toFixed(3)})`;
 function paintSettings() {
   const v = $('cam'); v.style.transform = S.mirror ? 'scaleX(-1)' : 'none';
   v.style.filter = videoFilter();
   const label = {mirror: 'MIRROR', invert: 'DEPTH INVERT', bw: 'B&W', dim: 'DIM', labels: 'LABELS', skeleton: 'HANDS', occlusion: 'OCCLUSION', debug: 'DEBUG'};
-  document.querySelectorAll('[data-s]').forEach(b => {
+  // only the settings bar: card action buttons also carry data-s (LOWER QUALITY) and were being relabelled
+  const dimEl = document.querySelector('.settings [data-act="dim"]');
+  if (dimEl) { dimEl.textContent = 'DIM ' + S.dim + '%'; dimEl.style.setProperty('--v', S.dim + '%'); dimEl.classList.toggle('on', S.dim > 0); }
+  document.querySelectorAll('.settings [data-s]').forEach(b => {
     const s = b.dataset.s;
-    if (s === 'quality') b.textContent = 'QUALITY · ' + S.quality.toUpperCase();
+    if (s === 'quality') b.textContent = 'QUALITY · ' + (S.quality === 'auto' ? `AUTO (${qualityName().toUpperCase()})` : S.quality.toUpperCase());
     else if (s === 'camera') b.textContent = 'CAMERA ' + (S.camIndex + 1);
     else { const on = {mirror: S.mirror, invert: S.depthInvert, bw: S.bw, dim: S.dim, labels: S.labels, skeleton: S.skeleton, occlusion: S.occlusion, debug: S.debug}[s]; b.textContent = label[s]; b.classList.toggle('on', !!on); }
   });
@@ -223,6 +256,7 @@ addEventListener('keydown', e => {
 // ---- camera + tracking ----------------------------------------------------------------------
 const video = $('cam');
 const hands = new Hands();
+hands.mirror = S.mirror;      // a saved MIRROR off must reach the gesture maths too
 let tracker = null, cams = [];
 async function startCamera() {
   const q = pickQuality();
@@ -234,6 +268,9 @@ async function startCamera() {
   await video.play();
   syncVideoSize();
   cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  // labels and ids only show after permission, so a saved camera choice is applied on this second pass
+  if (S.camIndex >= cams.length) { S.camIndex = 0; saveSettings(); }
+  else if (!device && S.camIndex > 0) return startCamera();
 }
 async function nextCamera() { if (cams.length < 2) { toast('Only one camera found.'); return; } S.camIndex = (S.camIndex + 1) % cams.length; await startCamera(); paintSettings(); }
 let visionLib = null;
@@ -244,7 +281,28 @@ async function startTracking() {
     'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: pickQuality().delegate},
     runningMode: 'VIDEO', numHands: 2});
 }
-async function restartTracking() { if (!tracker) return; try { tracker.close(); } catch (e) {} tracker = null; await startTracking(); }
+// Never throws and never leaves two trackers running: close the old one first, and if the
+// new quality's delegate fails (GPU unavailable), fall back to SAFE (CPU) and say so.
+let restarting = null;
+function restartTracking() {
+  if (!tracker && !restarting) return Promise.resolve();
+  return restarting ||= (async () => {
+    const old = tracker; tracker = null; try { old && old.close(); } catch (e) {}
+    try { await startTracking(); }
+    catch (e) {
+      console.error('[holo] tracking restart', e);
+      if (S.quality !== 'safe') { S.quality = 'safe'; saveSettings(); paintSettings(); toast('Hand tracking fell back to SAFE quality'); try { await startTracking(); } catch (e2) { console.error(e2); } }
+      if (!tracker) { $('state').textContent = 'TRACKING FAILED'; toast('Hand tracking stopped. Reload the page to try again.'); }
+    } finally { restarting = null; }
+  })();
+}
+// Quality is render scale + camera resolution + tracker delegate: change all three.
+async function applyQuality() {
+  applyRatio();
+  if (video.srcObject) { try { await startCamera(); } catch (e) { console.error('[holo] camera at new quality', e); toast('The camera could not switch resolution; kept the old one.'); } }
+  await restartTracking();
+  paintSettings();
+}
 
 // ---- what the hands do ----------------------------------------------------------------------
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -257,40 +315,63 @@ function pick(sx, sy) {
   for (const h of hits) { let o = h.object; while (o && !o.userData.target && o.parent) o = o.parent; if (o && o.userData.target) return {obj: o, point: h.point, uv: h.uv}; }
   return null;
 }
-let hovered = null, pinchTarget = null, dragging = false, manip = null, manipBase = 1;
+let hovered = null, manip = null, manipBase = 1;
+// Pinch state is per hand (keyed by the stable slot hand.i from hands.js): one
+// hand dragging a part must not have it stolen or dropped by the other hand
+// pinching somewhere else. Only one hand drags at a time; the other can still
+// press HUD buttons, tap objects or open the menu.
+const pinchS = [{target: null, dragging: false, menuHold: null}, {target: null, dragging: false, menuHold: null}];
+const ps = hand => pinchS[hand && hand.i === 1 ? 1 : 0];
+const draggingAny = () => pinchS.some(p => p.dragging);
 const spinVel = new THREE.Vector2();
 // Throw: a fist released while moving fast sends the object flying; it slows,
 // bounces off the edges of the view and settles where it stops.
-const fistVel = new THREE.Vector2(), throwVel = new THREE.Vector2();
+const fistVel = new THREE.Vector2(), throwVel = new THREE.Vector2();   // both in manip's parent space
+const _ps = new THREE.Vector3();
+const parentScale = o => { if (!o || !o.parent) return 1; o.parent.getWorldScale(_ps); return Math.abs(_ps.x) > 1e-6 ? Math.abs(_ps.x) : 1; };
 let fistAt = 0, throwing = null, holding = false, resizing = false, holdIdx = -1;
-let menuHold = null;
+// the menu-hold ring being drawn (first hand that is filling one)
+const menuHoldOf = () => (pinchS.find(p => p.menuHold) || {}).menuHold || null;
 
 hands.on('pinchStart', ({hand}) => {
-  if (hand.i !== 0 && hands.hands.length > 1 && hands.hands[1].pinch && hands.hands[0].pinch) return;     // two-hand resize
+  const P = ps(hand);
+  P.target = null; P.dragging = false; P.menuHold = null;
+  if (resizing || (hands.hands.length > 1 && hands.hands.every(h => h.pinch))) return;     // two-hand resize
   const hud = hudAt(hand.screen.x, hand.screen.y);
-  if (hud) { act(hud); pinchTarget = 'hud'; return; }
-  pinchTarget = pick(hand.screen.x, hand.screen.y); dragging = false;
-  if (!pinchTarget) menuHold = {x: hand.screen.x, y: hand.screen.y, at: performance.now()};
+  if (hud) { act(hud, hand.screen.x); P.target = 'hud'; return; }
+  P.target = pick(hand.screen.x, hand.screen.y);
+  if (!P.target) P.menuHold = {x: hand.screen.x, y: hand.screen.y, at: performance.now(), hand: hand.i};
 });
 hands.on('pinchMove', ({hand}) => {
-  if (!pinchTarget || pinchTarget === 'hud') return;
-  const z = pinchTarget.obj.getWorldPosition(new THREE.Vector3()).z;
-  if (!dragging && mode.grab) {
-    const moved = Math.hypot(hand.screen.x - (hands.prev[hand.i].pinchFrom || hand.screen).x, hand.screen.y - (hands.prev[hand.i].pinchFrom || hand.screen).y);
-    if ((hands.prev[hand.i].pinchFrom || {}).moved || moved > 30) dragging = mode.grab(pinchTarget.obj, hand) === true;
+  const P = ps(hand);
+  if (P.menuHold) {
+    // the hold restarts in hands.js when the pinch moves; keep the ring on the finger
+    const prog = hands.holdProgress ? hands.holdProgress(hand.i) : null;
+    P.menuHold.x = hand.screen.x; P.menuHold.y = hand.screen.y;
+    if (prog !== null) P.menuHold.at = performance.now() - prog * 800;
   }
-  if (dragging && mode.drag) mode.drag(hand, ctx.planePoint(hand.screen.x, hand.screen.y, z));
+  if (!P.target || P.target === 'hud' || resizing) return;
+  const z = P.target.obj.getWorldPosition(new THREE.Vector3()).z;
+  if (!P.dragging && mode.grab && !draggingAny()) {
+    const from = hands.prev[hand.i].pinchFrom || hand.screen;
+    const moved = Math.hypot(hand.screen.x - from.x, hand.screen.y - from.y);
+    if (from.moved || moved > 30) P.dragging = mode.grab(P.target.obj, hand) === true;
+  }
+  if (P.dragging && mode.drag) mode.drag(hand, ctx.planePoint(hand.screen.x, hand.screen.y, z));
 });
 hands.on('pinchEnd', ({hand, quick}) => {
-  if (pinchTarget && pinchTarget !== 'hud') {
-    if (dragging) mode.drop && mode.drop(hand);
-    else if (quick && mode.press) mode.press(pinchTarget.obj, hand, pinchTarget);
-  }
-  pinchTarget = null; dragging = false; menuHold = null;
+  const P = ps(hand);
+  if (P.target && P.target !== 'hud' && !resizing) {
+    if (P.dragging) mode.drop && mode.drop(hand);
+    else if (quick && mode.press) mode.press(P.target.obj, hand, P.target);
+  } else if (P.dragging) mode.drop && mode.drop(hand);
+  P.target = null; P.dragging = false; P.menuHold = null;
 });
 hands.on('pinchHold', ({hand}) => {
-  if (pinchTarget && pinchTarget !== 'hud' && !dragging) { mode.hold && mode.hold(pinchTarget.obj, hand, pinchTarget); return; }
-  if (!pinchTarget && menuHold) { openMenu(hand.screen); menuHold = null; }
+  const P = ps(hand);
+  if (resizing) return;
+  if (P.target && P.target !== 'hud' && !P.dragging) { mode.hold && mode.hold(P.target.obj, hand, P.target); return; }
+  if (!P.target && P.menuHold) { openMenu(hand.screen); P.menuHold = null; }
 });
 hands.on('doublePinch', ({hand}) => { if (!pick(hand.screen.x, hand.screen.y) && !hudAt(hand.screen.x, hand.screen.y)) openMenu(hand.screen); });
 hands.on('fistStart', ({hand}) => {
@@ -304,15 +385,21 @@ hands.on('fistMove', ({hand, dx, dy, dAngle, now: tNow}) => {
   if (!manip || (holding && hand.i !== holdIdx)) return;
   const depth = manip.getWorldPosition(new THREE.Vector3());
   const a = ctx.planePoint(hand.centerScreen.x - dx, hand.centerScreen.y - dy, depth.z), b = ctx.planePoint(hand.centerScreen.x, hand.centerScreen.y, depth.z);
-  manip.position.x += b.x - a.x; manip.position.y += b.y - a.y;
+  // The hand moves in world units, but manip.position is in its parent's space: a shard's holder
+  // sits inside groups scaled ~2.6x, so a world delta applied as-is made it run 2.6x ahead of the fist.
+  const k = 1 / parentScale(manip);
+  manip.position.x += (b.x - a.x) * k; manip.position.y += (b.y - a.y) * k;
   const now = tNow || performance.now(), dts = (now - fistAt) / 1000; fistAt = now;
-  if (dts > 0 && dts < .2) fistVel.lerp(new THREE.Vector2((b.x - a.x) / dts, (b.y - a.y) / dts), .5);
+  if (dts > 0 && dts < .2) fistVel.lerp(new THREE.Vector2((b.x - a.x) * k / dts, (b.y - a.y) * k / dts), .5);
   // pushing the fist toward the camera (hand grows) pulls the object nearer
   const grow = hand.size - (manip.userData._fistSize || hand.size); manip.userData._fistSize = hand.size;
   manip.position.z += grow * 18 * (S.depthInvert ? -1 : 1);
-  manip.rotation.z += dAngle * 0.9;
+  // a mode whose wrist turn means something else (the reactor's explode dial) keeps its rotation
+  if (!(mode && mode.twistOwnsRotation)) manip.rotation.z += dAngle * 0.9;
 });
+hands.on('twistMove', ({dAngle, total, accum}) => { if (mode && mode.twistMove) mode.twistMove(dAngle, total, accum); });
 hands.on('fistEnd', ({hand} = {}) => {
+  if (mode && mode.twistEnd) { try { mode.twistEnd(); } catch (e) { console.error(e); } }
   if (holding && hand && hand.i !== undefined && hand.i !== holdIdx) return;
   if (manip && holding && fistVel.length() > 3.2) { throwing = manip; delete manip.userData._flyAt; throwVel.copy(fistVel).clampLength(0, 14); }
   holding = false;
@@ -323,7 +410,18 @@ hands.on('flick', ({hand, vx, vy}) => {
   spinVel.set(vx * 2.2, vy * 2.2);
 });
 hands.on('resize', ({ratio}) => {
-  if (!manip) { const h = hands.hands[0]; const hit = h && pick(h.screen.x, h.screen.y); manip = (mode && mode.manipulable && mode.manipulable(hit && hit.obj)) || (mode && mode.group); }
+  if (!resizing) {
+    // a resize starts: the first hand's pinch was the start of it, not a drag or a menu hold
+    pinchS.forEach((P, i) => {
+      if (P.dragging && mode.drop) { const h = hands.hands.find(x => x.i === i); mode.drop(h || {i}); }
+      P.target = null; P.dragging = false; P.menuHold = null;
+    });
+    // pick what sits between the two pinches now, not whatever was manipulated last
+    const hs = hands.hands, mx = (hs[0].screen.x + hs[1].screen.x) / 2, my = (hs[0].screen.y + hs[1].screen.y) / 2;
+    const hit = pick(mx, my) || pick(hs[0].screen.x, hs[0].screen.y) || pick(hs[1].screen.x, hs[1].screen.y);
+    if (manip) delete manip.userData._base;
+    manip = (mode && mode.manipulable && mode.manipulable(hit && hit.obj)) || (mode && mode.group);
+  }
   if (!manip) return;
   if (manip.userData._base === undefined) manip.userData._base = manip.scale.x;
   const s = THREE.MathUtils.clamp(manip.userData._base * ratio, 0.25, 4); manip.scale.setScalar(s); resizing = true;
@@ -430,6 +528,7 @@ function drawHands(now) {
     og.beginPath(); og.arc(c.x * k, c.y * k, (h.pinch ? 7 : 12) * k, 0, Math.PI * 2); og.stroke();
     if (h.point) { og.fillStyle = 'rgba(255,210,122,.35)'; og.fill(); }
   });
+  const menuHold = menuHoldOf();
   if (menuHold) {          // the ring that fills before the menu opens
     const p = Math.min(1, (now - menuHold.at) / 800); og.strokeStyle = '#6ff3ff'; og.lineWidth = 3 * k;
     og.beginPath(); og.arc(menuHold.x * k, menuHold.y * k, 26 * k, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2); og.stroke();
@@ -456,7 +555,7 @@ $('go').addEventListener('click', async () => {
   $('state').textContent = 'READY · PINCH & HOLD FOR THE MENU';
 });
 
-let lastObjState = '', rec = [];
+let lastObjState = '', rec = [], lastVideoTime = -1;
 // D (debug) then R saves the last 120 frames of hand landmarks, for tuning gestures.
 function saveRecording() {
   if (!rec.length) { toast('Nothing recorded yet · show your hands with DEBUG on'); return; }
@@ -477,7 +576,10 @@ function checkSpeed() {
 }
 function loop() {
   const dt = Math.min(0.05, clock.getDelta()), t = clock.elapsedTime, now = performance.now();
-  if (tracker && video.readyState >= 2) {
+  // Only run the tracker on a new camera frame: the screen refreshes faster than most webcams
+  // (60-144 Hz vs 30 fps), and running inference on the same frame again is wasted GPU time.
+  if (tracker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
     const res = tracker.detectForVideo(video, now); const hs = hands.update(res, now);
     const h0 = hs[0];
     if (mode && mode.hover) { const hit = h0 && (h0.point || !h0.fist) ? pick(h0.screen.x, h0.screen.y) : null; const o = hit && hit.obj; if (o !== hovered || (hit && mode.hoverEvery)) { hovered = o; mode.hover(o, hit); } }
@@ -488,9 +590,11 @@ function loop() {
   if (throwing && throwing.userData._flyAt && throwing.position.distanceTo(throwing.userData._flyAt) > 1e-4) throwing = null;
   if (throwing) {
     const p = throwing.position; p.x += throwVel.x * dt; p.y += throwVel.y * dt;
+    // the bounce edges are in world units, so only objects placed directly in the scene bounce
+    const inWorld = throwing.parent === scene;
     const dist = Math.max(1, camera.position.z - p.z), hh = Math.tan(camera.fov * Math.PI / 360) * dist * .85, hw = hh * camera.aspect;
-    if (Math.abs(p.x - camera.position.x) > hw) { p.x = camera.position.x + Math.sign(p.x - camera.position.x) * hw; throwVel.x *= -.6; }
-    if (Math.abs(p.y - camera.position.y) > hh) { p.y = camera.position.y + Math.sign(p.y - camera.position.y) * hh; throwVel.y *= -.6; }
+    if (inWorld && Math.abs(p.x - camera.position.x) > hw) { p.x = camera.position.x + Math.sign(p.x - camera.position.x) * hw; throwVel.x *= -.6; }
+    if (inWorld && Math.abs(p.y - camera.position.y) > hh) { p.y = camera.position.y + Math.sign(p.y - camera.position.y) * hh; throwVel.y *= -.6; }
     throwVel.multiplyScalar(Math.pow(.25, dt));
     if (throwVel.length() < .12) throwing = null; else (throwing.userData._flyAt ||= new THREE.Vector3()).copy(p);
   }

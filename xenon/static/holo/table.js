@@ -68,6 +68,10 @@ export default function create(ctx) {
   const HOLO = 0x6ff3ff, GOLD = 0xffd27a, WHITE = 0xffffff;
   const MONO = 'ui-monospace,Consolas,monospace';
   const MAX_TRAY = 12, TW = 128, TH = 152, BASE_TILT = -.1;
+  // the table's one true home: centred on the camera's look-at height (main.js lookAt y 1.2).
+  // enter and showTable both use it, so re-showing the table never shifts it.
+  const TABLE_Y = 1.25;
+  let trayCounts = {};   // sym -> how many are in the mix, read by drawTile for the badge
   const labelsOn = () => { try { return ctx.labels ? !!ctx.labels() : true; } catch (e) { return true; } };
   const safe = fn => (...a) => { try { return fn(...a); } catch (e) { console.error('[table]', e); } };
 
@@ -102,7 +106,7 @@ export default function create(ctx) {
   const backMat = new THREE.MeshBasicMaterial({color: 0x0a2230, transparent: true, opacity: .3, depthWrite: false});
   const tiles = [], tileMeshes = [];
   function drawTile(t) {
-    const g = t.g, e = t.e, hot = t.hot, col = hot ? GOLD : t.color;
+    const g = t.g, e = t.e, hot = t.hot, n = trayCounts[e.sym] || 0, col = hot || n ? GOLD : t.color;
     g.clearRect(0, 0, TW, TH);
     const gr = g.createLinearGradient(0, 0, 0, TH); gr.addColorStop(0, css(col, hot ? .38 : .2)); gr.addColorStop(1, css(col, hot ? .14 : .05));
     g.fillStyle = gr; g.fillRect(0, 0, TW, TH);
@@ -110,7 +114,11 @@ export default function create(ctx) {
     ticks(g, TW, TH, css(col, hot ? 1 : .9), 12);
     g.textBaseline = 'alphabetic'; try { g.letterSpacing = '0px'; } catch (er) {}
     g.textAlign = 'left'; g.font = `600 17px ${MONO}`; g.fillStyle = css(col, 1); g.fillText(String(e.z), 10, 26);
-    g.textAlign = 'right'; g.font = `400 11px ${MONO}`; g.fillStyle = css(col, .75); g.fillText(e.mass.toFixed(e.mass < 100 ? 2 : 1), TW - 9, 24);
+    if (n) {
+      // count badge where the mass sits: while it is in the mix, "how many" matters more than the mass
+      g.fillStyle = css(GOLD, .9); g.fillRect(TW - 36, 10, 26, 22);
+      g.textAlign = 'center'; g.font = `700 15px ${MONO}`; g.fillStyle = '#071a22'; g.fillText(String(n), TW - 23, 27);
+    } else { g.textAlign = 'right'; g.font = `400 11px ${MONO}`; g.fillStyle = css(col, .75); g.fillText(e.mass.toFixed(e.mass < 100 ? 2 : 1), TW - 9, 24); }
     g.textAlign = 'center'; fit(g, e.sym, TW - 16, 54, 600, MONO); g.fillStyle = hot ? '#fff6e2' : '#ecfdff'; g.fillText(e.sym, TW / 2, 96);
     try { g.letterSpacing = '1.5px'; } catch (er) {}
     fit(g, e.name.toUpperCase(), TW - 14, 12, 500, MONO); g.fillStyle = css(col, .9); g.fillText(e.name.toUpperCase(), TW / 2, 132);
@@ -321,7 +329,13 @@ export default function create(ctx) {
 
   // ---- tray + actions --------------------------------------------------------------------
   let tray = [], tableK = 0, tableTarget = 1, hotTile = null, hotAtom = null, hotBig = null;
-  function syncTray() { try { ctx.setTray(tray.slice(), mix); } catch (e) {} }
+  const TILE_BY_SYM = {}; for (const tl of tiles) TILE_BY_SYM[tl.e.sym] = tl;
+  function syncTray() {
+    // repaint only tiles whose count changed: a full 118-canvas redraw per pinch would hitch
+    const next = countTray(tray), prev = trayCounts; trayCounts = next;
+    for (const s of new Set([...Object.keys(prev), ...Object.keys(next)])) if (prev[s] !== next[s] && TILE_BY_SYM[s]) drawTile(TILE_BY_SYM[s]);
+    try { ctx.setTray(tray.slice(), mix); } catch (e) {}
+  }
   function addAtom(t) {
     if (tray.length >= MAX_TRAY) { ctx.toast(`The mix tray is full (${MAX_TRAY} atoms) · pinch MIX or a chip`); return; }
     tray.push(t.e.sym); syncTray();
@@ -361,7 +375,7 @@ export default function create(ctx) {
       try { ctx.closeCard(); } catch (e) {}
       tableTarget = 1; resultTarget = 0;
       // back where it belongs, whatever fist-move or resize did to it
-      tableGroup.position.set(0, 0, 0); tableGroup.scale.setScalar(1); delete tableGroup.userData._base;
+      tableGroup.position.set(0, TABLE_Y, 0); tableGroup.rotation.set(BASE_TILT, 0, 0); tableGroup.scale.setScalar(1); delete tableGroup.userData._base;
     } catch (e) { console.error('[table]', e); }
   }
   function showElementCard(e) {
@@ -485,7 +499,7 @@ export default function create(ctx) {
     flies.forEach(f => { f.on = false; f.s.visible = false; });
     tiles.forEach(tl => { if (tl.hot) { tl.hot = false; drawTile(tl); } tl.lift = 0; tl.flash = 0; });   // only redraw dirty tiles: 118 canvas re-uploads per mode switch caused a hitch
     flashTile = null; flashMesh.visible = false;
-    tableGroup.position.set(0, 1.25, 0); tableGroup.rotation.set(BASE_TILT, 0, 0); tableGroup.scale.setScalar(1);
+    tableGroup.position.set(0, TABLE_Y, 0); tableGroup.rotation.set(BASE_TILT, 0, 0); tableGroup.scale.setScalar(1);
     resultGroup.position.set(0, 1.3, .3); resultGroup.rotation.set(0, 0, 0); resultGroup.scale.setScalar(1);
   }
 

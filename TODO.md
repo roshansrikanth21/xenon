@@ -9,7 +9,7 @@ Xenon can be left running on Windows, wake on a chosen wake word, understand a t
 - [x] Define supported Windows and Python versions (Windows 11, Python 3.11+).
 - [x] Add a local `.env.example`; never commit keys or private memory.
 - [x] Add CI for unit tests (Ubuntu 3.11/3.12) plus a non-blocking live Windows check.
-- [ ] Add a shared fixture layer for synthetic UI Automation trees, screenshots, and memory sources.
+- [x] Add a shared fixture layer for synthetic UI Automation trees, screenshots, and memory sources (`tests/fixtures.py`).
 
 ## Phase 1 — Screen Context (test first)
 
@@ -59,7 +59,7 @@ Xenon can be left running on Windows, wake on a chosen wake word, understand a t
 - [x] Accept the wake word anywhere in the sentence ("play my liked music xenon").
 - [x] Add global hotkeys (Ctrl+Alt+X ask, Ctrl+Alt+V voice) and start-at-sign-in for the orb.
 - [x] Add music control: media keys plus the official Spotify Web API (`xenon spotify login`).
-- [ ] Add a tray icon.
+- [x] Add a tray icon (pystray, in the orb).
 - [x] Keep the voice process warm: model loaded with `keep_alive`, microphone open, screen adapter prewarmed.
 
 ## Phase 3 — Memory (test first)

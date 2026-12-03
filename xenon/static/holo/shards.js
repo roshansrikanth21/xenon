@@ -34,7 +34,9 @@ export function spiralPoint(from, core, p, spin = 0, rIn = .2) {
 }
 
 const smooth = x => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
-const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+// Card text is plain text: main.js card() escapes every field, so escaping here
+// too showed "&amp;" in track names. Values are only made into strings.
+const txt = v => String(v == null ? '' : v);
 const pct = v => (typeof v === 'number' && isFinite(v) ? Math.round(v) + '%' : '--');
 
 // The FILE card for a shard, from live Xenon status.
@@ -44,17 +46,17 @@ export function shardFile(id, st = {}, handCount = 0) {
   const def = SHARDS.find(s => s.id === id); if (!def) return null;
   const kicker = `SHARD FILE · ${def.label}`;
   switch (id) {
-    case 'music': return {kicker, title: esc(st.track || 'Nothing playing'), rows: [
-      ['ARTIST', esc(st.artist || '--')], ['STATE', st.playing ? 'PLAYING' : 'PAUSED'],
-      ...top.slice(0, 3).map((a, i) => [`TOP ${i + 1}`, esc(a)])],
+    case 'music': return {kicker, title: txt(st.track || 'Nothing playing'), rows: [
+      ['ARTIST', txt(st.artist || '--')], ['STATE', st.playing ? 'PLAYING' : 'PAUSED'],
+      ...top.slice(0, 3).map((a, i) => [`TOP ${i + 1}`, txt(a)])],
       body: 'Flip your palm up to hold the vinyl. Menu: PLAY / PAUSE.'};
-    case 'memory': return {kicker, title: 'What Xenon has learned', rows: top.length ? top.map((a, i) => [`#${i + 1}`, esc(a)]) : [['TASTE', 'Still learning']],
+    case 'memory': return {kicker, title: 'What Xenon has learned', rows: top.length ? top.map((a, i) => [`#${i + 1}`, txt(a)]) : [['TASTE', 'Still learning']],
       body: 'Everything Xenon learns about you stays local, on this laptop. Menu: MY TASTE.'};
-    case 'voice': return {kicker, title: 'Xenon voice', rows: [['STATE', esc(String(st.orb || 'idle').toUpperCase())], ['WAKE', 'say "Xenon"']],
+    case 'voice': return {kicker, title: 'Xenon voice', rows: [['STATE', txt(String(st.orb || 'idle').toUpperCase())], ['WAKE', 'say "Xenon"']],
       body: 'Say Xenon or hold an open palm and Xenon listens. Menu: TALK.'};
     case 'vision': return {kicker, title: 'Hand control', rows: [['TRACKED', `${handCount} hand${handCount === 1 ? '' : 's'} tracked`], ['MAX', '2 hands']],
-      body: esc(GESTURES)};
-    case 'time': return {kicker, title: esc(st.time || '--:--'), rows: [['SOURCE', 'Laptop clock']], body: 'Menu: WHAT TIME asks Xenon out loud.'};
+      body: txt(GESTURES)};
+    case 'time': return {kicker, title: txt(st.time || '--:--'), rows: [['SOURCE', 'Laptop clock']], body: 'Menu: WHAT TIME asks Xenon out loud.'};
     case 'power': return {kicker, title: 'System power', rows: [['CPU', pct(st.cpu)], ['RAM', pct(st.ram)],
       ['MODE', st.xtreme ? 'XTREME' : st.game ? 'GAME MODE' : 'NORMAL']], body: 'Menu: GAME MODE toggles it.'};
   }
@@ -293,11 +295,15 @@ export default function create(ctx) {
   const st = () => { try { return ctx.status() || {}; } catch (e) { return {}; } };
   const handCount = () => { try { return (ctx.hands && ctx.hands() || []).length; } catch (e) { return 0; } };
   const cardOn = () => { try { const el = typeof document !== 'undefined' && document.getElementById('card'); return !!(el && el.classList.contains('on')); } catch (e) { return false; } };
+  // Is the open card still this shard's file? Another card (a menu reply, the core readout)
+  // may have replaced it, and the live refresh must not paint over that.
+  let cardKicker = '';
+  const cardIsMine = () => { try { const k = document.querySelector('#card .ck'); return cardOn() && !!k && k.textContent === cardKicker; } catch (e) { return false; } };
   const say = cmd => { try { Promise.resolve(ctx.xenon(cmd)).then(r => r && ctx.toast(r)).catch(warn); } catch (e) { warn(e); } };
 
   function showCard() {
     if (out < 0) return;
-    try { const c = shardFile(SHARDS[out].id, st(), handCount()); if (c) { ctx.card(c); lastCardAt = performance.now(); lastSt = ctx.status(); } } catch (e) { warn(e); }
+    try { const c = shardFile(SHARDS[out].id, st(), handCount()); if (c) { ctx.card(c); cardKicker = c.kicker; lastCardAt = performance.now(); lastSt = ctx.status(); } } catch (e) { warn(e); }
   }
   function takeOut(i) {
     if (gathered) release();
@@ -308,7 +314,7 @@ export default function create(ctx) {
   function putBack() {
     if (out < 0) return;
     shards[out].morphT = 0; shards[out].flash = .7; out = -1;
-    try { ctx.closeCard(); } catch (e) {}
+    if (cardIsMine()) { try { ctx.closeCard(); } catch (e) {} }   // leave a card that is not ours alone
   }
   function setForm(artifact) {
     if (out < 0) { ctx.toast('Take a shard out first.'); return; }
@@ -430,7 +436,7 @@ export default function create(ctx) {
       // keep the open file live (only while the card is still open)
       if (out >= 0 && !gathered) {
         const now = performance.now(), cur = (() => { try { return ctx.status(); } catch (err) { return null; } })();
-        if (now - lastCardAt > 1800 && (cur !== lastSt || SHARDS[out].id === 'vision') && cardOn()) showCard();
+        if (now - lastCardAt > 1800 && (cur !== lastSt || SHARDS[out].id === 'vision') && cardIsMine()) showCard();
       }
     }),
   };

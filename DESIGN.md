@@ -633,3 +633,66 @@ Asked: "ok push everything to github along with checklist".
   links, and the Groq key rotation.
 
 
+
+---
+
+## Session — 2026-12-03 (work through the open checklist)
+
+Asked: "go through the repo and find the next steps and implement all".
+Source of truth: `NEXT_STEPS.md`. The 70-agent audit JSON from 2026-11-15 was
+gone from the temp folder, so the work followed the checklist's own summary.
+
+**Holo security.** `remote.py` (from the "holo-fix-audit partial" stash): a
+missing key is a plain 401 and is no longer counted as a guess; laptop and
+tunnel callers have separate limiters; a blocked caller gets 429 instead of
+401. `holo/main.js` sends nothing without a key, stops polling on 401 and backs
+off exponentially (to 60 s) on 429 or network errors. `phone.html` shows the
+lockout. Tests: missing key is not a guess; tunnel guessing does not lock out
+the laptop; the lockout returns 429. Browser check on a dev server: zero
+`/api/status` requests without a key, one 401 then silence with a wrong key.
+
+**Hands (`hands.js`).** Hands get a stable slot (`h.i`) by cheapest
+assignment on wrist distance plus a handedness penalty, so the remaining hand
+keeps its own pinch when the other leaves. Lost-frame grace now runs per slot.
+Palm pose is tri-state (up > 0.6, down < 0.3, neutral band in between), a new
+state must hold 100 ms, it is a flip only if the opposite state was seen within
+0.8 s, and a hand in its first 300 ms never flips. The pinch-hold timer restarts
+when the pinch moves; `holdProgress(i)` exposes it. New continuous
+`twistMove {dAngle, total, accum}` event. Node simulation: slot kept, a fresh
+palm-up hand does not flip, a quick down/up flips, and a slow drift does not.
+
+**Reactor.** `twistOwnsRotation` (main.js no longer rotates a held reactor by
+wrist turn), a twist dial (`twistMove`/`twistEnd`: parts follow the wrist
+between home and exploded, commit past half-way), and a fist accordion (gap
+between two fists drives the same dial; guarded against double commits when
+`fistsApart` fires).
+
+**main.js.** Pinch state per hand slot (target, dragging, menu hold); only one
+hand drags at a time. A two-hand resize cancels the first hand's drag/menu hold
+and re-picks the object between the pinches. Fist-move and throw convert world
+deltas into the held object's parent space (shards were moving 2.6x), and only
+scene-level objects bounce off the view edges. Settings persist in
+localStorage (not debug); DIM is a 0-100 % bar that works by pinch or click;
+quality changes reopen the camera at the new resolution; `restartTracking`
+never throws, never leaves two trackers, and falls back to SAFE; inference runs
+only on a new video frame; `paintSettings` is scoped to the settings bar.
+
+**Table / shards.** Table re-show restores its home (y 1.25) and tiles show
+tray counts (stash). Shard cards are plain text (main.js escapes), the live
+refresh only repaints the shard's own card, and putting a shard back only
+closes its own card.
+
+**Packaging / docs.** `[project.scripts] xenon = "xenon.__main__:main"` (checked:
+`.venv/Scripts/xenon.exe --help`); package data now includes `static/holo/*.js`
+and `static/models/*`. README tray/hotkey lines fixed. `tests/fixtures.py`
+is the shared fixture layer (UIA windows, PNG frames, fake capture/vision/
+observer, Obsidian vault writer); `test_screen_context` and `test_assistant`
+use it.
+
+Full suite: **1148 passed, 1 skipped, 633 subtests**.
+
+Still open (need Roshan or hardware): live webcam session for every Holo
+gesture above, noisy-room VAD and mic-in-the-loop latency, installer/exe and
+voice autostart, rotating the Groq key. Holo audit extras not done: reactor
+stats panel, slot tether and snap flash, two-hand grip move/rotate, forearm
+panel (pose tracking).

@@ -141,9 +141,9 @@ function paint(s){status=s||{};setOnline(true,'Online');$('dtime').textContent=(
   $('ppi').innerHTML=s.playing?'<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>':'<path d="M7 4v16l13-8z"/>';
   $('game').classList.toggle('lit',!!s.game&&!s.xtreme);$('xtreme').classList.toggle('lit',!!s.xtreme);$('widget').classList.toggle('lit',!!s.widget)}
 async function api(path,opts){const r=await fetch(path,Object.assign({headers:{'X-Xenon-Key':key,'Content-Type':'application/json'}},opts||{}));
-  if(r.status==401)throw 'key';if(!r.ok)throw 'off';return r.json()}
+  if(r.status==401)throw "key";if(r.status==429)throw "slow";if(!r.ok)throw "off";return r.json()}
 async function refresh(){if(document.hidden)return;try{paint(await api('/api/status'))}
-  catch(e){setOnline(false,e=='key'?'Wrong key':'Offline');$('dtime').textContent=e=='key'?'Wrong key':'Asleep / off'}}
+  catch(e){setOnline(false,e=='key'?'Wrong key':e=='slow'?'Locked 1 min':'Offline');$('dtime').textContent=e=='key'?'Wrong key':e=='slow'?'Too many wrong keys':'Asleep / off'}}
 async function send(text){if(!text)return;buzz();body.classList.add('busy');say('…');
   try{const r=await api('/api/cmd',{method:'POST',body:JSON.stringify({text})});say(r.reply||'Done.');setTimeout(refresh,700)}
   catch(e){say(e=='key'?'This link has the wrong key. Copy a fresh one from Xenon on the laptop.':'Xenon is offline. The laptop is asleep or off.',true)}
