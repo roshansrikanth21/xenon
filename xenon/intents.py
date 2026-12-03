@@ -61,6 +61,13 @@ def parse(text: str) -> Intent | None:
         return Intent("next", raw=raw)
     if simple in _BACK:
         return Intent("back", raw=raw)
+    # "email Priya saying I'm late" is a task even without "do": it goes to
+    # the orb's mail task, which always shows an approval card.
+    from xenon import gmail
+
+    mail = gmail.parse(raw)
+    if mail is not None and mail.kind == "send":
+        return Intent("do", goal=re.sub(r"^(?i:please|ok|okay|hey)\s*,?\s+", "", raw).rstrip(".!"), raw=raw)
     if raw.rstrip().endswith("?"):
         return None  # "do you have...?" is a question
     match = re.match(r"(?i)^do\s+(.+)$", re.sub(r"^(?i:please|ok|okay)\s*,?\s+", "", raw))

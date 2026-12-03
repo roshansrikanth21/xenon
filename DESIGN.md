@@ -735,3 +735,39 @@ a test-only Discord-token-shaped string in `tests/test_review_fixes.py`).
   full script was not run (it would reinstall the working venv).
 
 Full suite: **1153 passed, 1 skipped, 633 subtests**.
+
+---
+
+## Session — 2026-12-03, part 3 (agentic phase: Gmail)
+
+Asked: "what else is missing" → the agentic plan's open phases; he said go.
+Gmail first (personal account, official API, his 2026-11-09 answer).
+
+- `xenon/gmail.py`: PKCE OAuth on an OS-picked loopback port with his own
+  Desktop-app client (`xenon gmail login --client-file`), scopes
+  `gmail.readonly` + `gmail.compose`; tokens and client id in `%APPDATA%`.
+  Read: unread count/list, latest message text (text/plain, HTML stripped as
+  a fallback), search, "emails from X". Drafts: create / get. `send_draft`
+  exists but is a gate primitive (`COMMIT_PRIMITIVES`), so the AST test fails
+  the build if anything but `gate.py` calls it.
+- `gate.commit_email` + `gate.email_executor`: same `_commit` as desktop
+  (re-read, spend token, act once, never retry, audited).
+- `__main__._mail_task`: killswitch → account → recipient (literal address,
+  `contacts.json`, or sent-mail lookup with a choice prompt) → draft → read the
+  draft back and refuse if Gmail stored something else → card (`email_send`,
+  OUTWARD, fields with sources, IPC / not-in-request badges) → undo strip →
+  `commit_email` whose re-read digest comes from Gmail again
+  (`draft_digest`: id, to, subject, whitespace-normalised body, account).
+- Routing: `intents.parse` makes "email X saying Y" a `do` intent (so ambient
+  voice is refused like any task); `_make_orb_task` sends it to `_mail_task`;
+  read questions answer in `_voice_fast_reply`; outside the orb a send request
+  says it needs the orb's card.
+- Tests (`tests/test_gmail.py`, fake Gmail API, real broker and gate): parse,
+  read answers, approved send happens exactly once, deny/undo send nothing and
+  keep the draft, a draft edited after the card is refused, two addresses ask,
+  unknown name stops before drafting, IPC badge, `XENON_OUTWARD=off` refuses.
+  Full suite **1170 passed, 1 skipped**.
+- Not live-tested: it needs his Google Cloud OAuth client (`xenon gmail login`
+  currently reports that no client is set up). Message contents are spoken but
+  not yet given to a model; when summaries are added they must go through
+  `untrusted.wrap`.

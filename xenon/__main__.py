@@ -878,14 +878,146 @@ def _desktop_task(
     return run
 
 
+def _contacts() -> dict[str, str]:
+    """Optional nicknames: %APPDATA%\\xenon\\contacts.json {"mom": "name@example.com"}."""
+    import json
+
+    path = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "xenon", "contacts.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return {str(k).strip().lower(): str(v).strip() for k, v in data.items() if v}
+    except Exception:
+        return {}
+
+
+def _mail_task(command, goal: str, origin: str, tools, client_factory=None, agent_check=None):
+    """Send one email: resolve the address, save a draft, show the card, undo
+    window, then gate.commit_email re-reads the draft from Gmail and sends it.
+
+    Nothing is sent without a clicked card; a refused or denied card leaves
+    the draft in his Gmail Drafts folder and says so.
+    """
+
+    def run(task) -> str:
+        import uuid
+
+        from xenon import gate, gmail
+        from xenon.approvals import NOT_IN_REQUEST, Field, PendingAction
+        from xenon.untrusted import exact_span
+
+        check = agent_check
+        if check is None:
+            from xenon.killswitch import agent_allowed as check
+        allowed, why = check()
+        if not allowed:
+            return f"I can't do that: {why}."
+        task.progress("Preparing the email")
+        try:
+            client = (client_factory or gmail.GmailClient.from_disk)()
+            account = client.account()
+        except gmail.NotConnected:
+            return gmail.NOT_CONNECTED
+        except (gmail.GmailError, OSError) as error:
+            return f"Gmail didn't answer: {error}"
+        his_words = origin in _HIS_WORDS_ORIGINS
+        mine = "heard" if origin in _HEARD_ORIGINS else "your words"
+
+        def source_of(text: str) -> str:
+            return mine if his_words and text and exact_span(text, goal) else "drafter"
+
+        who = command.who.strip()
+        address, to_source, to_label = "", "xenon", who
+        if gmail.EMAIL_RE.match(who):
+            address, to_source = who, source_of(who)
+        elif _contacts().get(who.lower()):
+            address, to_label = _contacts()[who.lower()], f"{who} (contacts.json)"
+        else:
+            try:
+                found = client.recipients_named(who)
+            except (gmail.GmailError, OSError) as error:
+                return f"Gmail didn't answer: {error}"
+            if not found:
+                return (f"I couldn't find an address for {who} in your sent mail. "
+                        "Say the address, or add the name to %APPDATA%\\xenon\\contacts.json.")
+            if len(found) == 1:
+                address, to_label = found[0][1], f"{found[0][0]} (from your sent mail)"
+            else:
+                choices = [addr for _name, addr in found[:4]]
+                picked = task.ask(f"Which {who}?", choices=choices)
+                if not picked:
+                    return "Not sent: no recipient chosen."
+                address, to_label = picked, f"{who} (you picked it)"
+        subject = command.subject or gmail.default_subject(command.body)
+        task.check()
+        try:
+            draft = client.create_draft(address, subject, command.body)
+            stored = client.get_draft(draft.id)
+        except (gmail.GmailError, OSError) as error:
+            return f"Couldn't save the draft: {error}"
+        # What Gmail stored must be what we asked for, or the card would lie.
+        if address.lower() not in stored.to.lower() or " ".join(stored.body.split()) != " ".join(command.body.split()):
+            return "Gmail stored a different draft than I wrote; nothing was sent (it is in your Drafts)."
+        digest = gmail.draft_digest(stored, account)
+        fields = [
+            Field("From", account, "xenon"),
+            Field("To", f"{to_label} <{address}>" if to_label != address else address, to_source),
+            Field("Subject", subject, source_of(command.subject) if command.subject else "drafter"),
+            Field("Body", command.body, source_of(command.body)),
+        ]
+        badges = [] if his_words else [IPC_BADGE]
+        if not exact_span(command.body, goal):
+            badges.append(NOT_IN_REQUEST)
+        if tools.caps is not None:
+            tools.caps.start_task(task.task_id, 1)
+        pending = PendingAction(
+            action_id=uuid.uuid4().hex[:16], kind="email_send", risk=Risk.OUTWARD,
+            title=f"Email {address}", fields=tuple(fields), digest=digest, badges=tuple(badges),
+            voice_ok=False, task_id=getattr(task, "task_id", ""),
+        )
+        token = tools.broker.request(pending, cancel=task.cancel)
+        if token is None:
+            why = ""
+            try:
+                why = tools.broker.outcome(pending.action_id) or ""
+            except Exception:
+                why = ""
+            reason = why.removeprefix("refused:").strip() if why.startswith("refused:") else "not approved"
+            return f"Not sent ({reason}). The draft is in your Gmail Drafts."
+        try:
+            undo_s = max(0.0, float(os.environ.get("XENON_UNDO_S", "5")))
+        except ValueError:
+            undo_s = 5.0
+        if not tools.undo(f"Emailing {address}", undo_s, task.cancel):
+            return "Undone; nothing was sent. The draft is in your Gmail Drafts."
+        try:
+            result = gate.commit_email(
+                token, tools.broker,
+                lambda: gmail.draft_digest(client.get_draft(draft.id), account),
+                gate.email_executor(client, draft.id),
+            )
+        except gate.CommitRefused as refusal:
+            return f"{refusal}. The draft is in your Gmail Drafts."
+        return f"Sent to {address}." if result.ok else f"Not sent: {result.detail}"
+
+    return run
+
+
+def _make_orb_task(goal: str, origin: str, tools, config):
+    from xenon import gmail
+
+    command = gmail.parse(goal)
+    if command is not None and command.kind == "send":
+        return _mail_task(command, goal, origin, tools)
+    return _desktop_task(goal, origin, tools, config, sweep=_sweep_snapshots_once)
+
+
 def _orb_task_services(config):
     """What the orb needs to run "do <goal>" tasks (see xenon.orb.OrbTasks)."""
     from xenon.orb import TaskServices
 
     return TaskServices(
-        make_task=lambda goal, origin, tools: _desktop_task(
-            goal, origin, tools, config, sweep=_sweep_snapshots_once
-        ),
+        make_task=lambda goal, origin, tools: _make_orb_task(goal, origin, tools, config),
         is_t0=_recognised,
         clean=_without_wake,
     )
@@ -1331,6 +1463,64 @@ def _goto(args: argparse.Namespace) -> int:
     print(reply or "I don't know that place. Try: desktop, documents, downloads, pictures, music, videos, home.",
           file=sys.stderr if reply is None else sys.stdout)
     return 0 if reply else 1
+
+
+def _gmail(args: argparse.Namespace) -> int:
+    from xenon import gmail
+
+    sub = args.gmail_command
+    if sub == "login":
+        if args.client_file:
+            try:
+                client = gmail.read_client_file(args.client_file)
+            except (OSError, ValueError) as error:
+                print(f"gmail: {error}", file=sys.stderr)
+                return 2
+            # only the id and secret are kept, in %APPDATA%, never in the repo
+            gmail._write_private(gmail.client_path(), client)
+        client = gmail.load_client()
+        if client is None:
+            print("gmail: no OAuth client yet. Create a Desktop-app client in Google Cloud (Gmail API enabled), "
+                  "download its JSON, then run: xenon gmail login --client-file <file>", file=sys.stderr)
+            return 2
+        print("Opening Google's sign-in page in your browser...", flush=True)
+        try:
+            gmail.login(client)
+            account = gmail.GmailClient.from_disk().account()
+        except Exception as error:
+            print(f"gmail: {error}", file=sys.stderr)
+            return 1
+        print(f"Connected: {account}")
+        return 0
+    if sub == "logout":
+        print("Forgot the saved Gmail login." if gmail.forget_tokens() else "Gmail was not connected.")
+        return 0
+    if sub == "status":
+        try:
+            print(f"Connected: {gmail.GmailClient.from_disk().account()}")
+            return 0
+        except gmail.NotConnected:
+            print(gmail.NOT_CONNECTED)
+            return 1
+        except (gmail.GmailError, OSError) as error:
+            print(f"gmail: {error}", file=sys.stderr)
+            return 1
+    if sub in {"unread", "latest"}:
+        print(gmail.run_read(gmail.MailCommand(sub)))
+        return 0
+    if sub == "search":
+        try:
+            mails = gmail.GmailClient.from_disk().search(" ".join(args.query), 10)
+        except gmail.NotConnected:
+            print(gmail.NOT_CONNECTED)
+            return 1
+        except (gmail.GmailError, OSError) as error:
+            print(f"gmail: {error}", file=sys.stderr)
+            return 1
+        for m in mails:
+            print(f"{'*' if m.unread else ' '} {m.date[:16]:<16}  {(m.sender or m.address)[:28]:<28}  {m.subject}")
+        return 0
+    return 2
 
 
 def _verify(args: argparse.Namespace) -> int:
@@ -2164,6 +2354,14 @@ def _voice_fast_reply(
     if music_command is not None:
         controller = music_controller or music.MusicController.from_env()
         return controller.run(music_command)
+    from xenon import gmail
+
+    mail_command = gmail.parse(command)
+    if mail_command is not None:
+        if mail_command.kind == "send":
+            # Sending needs the orb's approval card; this path has none.
+            return "Sending email needs the orb: say it there and approve the card."
+        return gmail.run_read(mail_command)
 
     fast = fastpath.parse(command)
     if fast is None:
@@ -2790,6 +2988,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     goto.add_argument("place", nargs="+")
     goto.set_defaults(handler=_goto)
+
+    mail = subparsers.add_parser("gmail", help="your Gmail through Google's official API (read; drafts and sends via the orb card)")
+    mail_sub = mail.add_subparsers(dest="gmail_command", required=True)
+    mail_login = mail_sub.add_parser("login", help="connect your Gmail (opens Google's sign-in page)")
+    mail_login.add_argument("--client-file", default="", help="the Desktop-app OAuth client JSON from Google Cloud")
+    mail_sub.add_parser("logout", help="forget the saved Gmail login on this PC")
+    mail_sub.add_parser("status", help="show whether Gmail is connected and to which account")
+    mail_sub.add_parser("unread", help="say how many unread emails and from whom")
+    mail_sub.add_parser("latest", help="read the newest email")
+    mail_search = mail_sub.add_parser("search", help="search with Gmail's own query syntax")
+    mail_search.add_argument("query", nargs="+")
+    mail.set_defaults(handler=_gmail)
 
     verify = subparsers.add_parser(
         "verify",

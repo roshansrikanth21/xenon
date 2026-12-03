@@ -95,3 +95,17 @@ open items. The top ones:
 
 The full list with evidence is in the audit output. The fix workflow script
 `holo-fix-audit` groups the items by file. Rerun it to apply them.
+
+## Agentic upgrade (2026-11-09 plan)
+
+Done before: safety core (`gate.py`, approval cards, untrusted wrapping),
+model routing (`router.py`), desktop bridge (`desktop.py`), OCR/vision fallback.
+
+- [x] **Gmail** (official API, personal account): read by voice/CLI, send
+      from the orb through a card and `gate.commit_email`.
+- [ ] **Gmail live setup by the user:** create the Desktop OAuth client, then
+      `xenon gmail login --client-file <json>` and try "check my email".
+- [ ] **WhatsApp** via UI Automation behind the same card + gate.
+- [ ] **Claude delegation** (`claude -p`, "Open in Claude"); needs `claude auth login`.
+- [ ] **Desktop agent loop**, **tutor / guide mode**, **outer agent**.
+

@@ -363,6 +363,31 @@ Xenon's state, running timers and the last answer. The page is read-only and
 uses only CSS transforms, so slow tablets cope. `XENON_COMPANION=off`
 disables it; `XENON_COMPANION_PORT` changes the port.
 
+### Gmail (your own account, official API)
+
+One-time setup in your own Google Cloud project: enable the **Gmail API**, set
+the OAuth consent screen to *External / Testing* with your address as a test
+user, create an **OAuth client ID → Desktop app**, download its JSON, then:
+
+```powershell
+xenon gmail login --client-file C:\path\to\client_secret.json
+xenon gmail status
+```
+
+- Ask: "check my email", "any new emails", "read my latest email",
+  "emails from Amazon" (also `xenon gmail unread|latest|search <query>`).
+- Send (orb only): "email Priya saying I'll be late", "email bob@example.com
+  subject lunch saying are we still on?". Xenon saves a draft, shows an
+  approval card (From, To, Subject, Body, each marked with where it came from),
+  gives the usual undo countdown, then `gate.commit_email` re-reads the draft
+  from Gmail and sends it only if it is unchanged. Deny, undo or Stop leaves the
+  draft in your Drafts.
+- Names resolve from addresses you have written to (you pick if there are
+  several) or from `%APPDATA%\xenon\contacts.json` (`{"mom": "..."}`).
+- Scopes are `gmail.readonly` and `gmail.compose` only: no deleting, no
+  settings. Tokens live in `%APPDATA%\xenon\gmail.json`; `xenon gmail logout`
+  forgets them.
+
 ### Tray icon
 
 With `pip install -e ".[orb]"`, the orb also puts an icon in the notification

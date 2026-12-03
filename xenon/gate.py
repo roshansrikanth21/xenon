@@ -9,7 +9,7 @@ the digest of what is on screen now equal to the digest the card showed.
 ``tests/test_gate.py`` scans every module with the AST and fails the build
 if anything other than this file calls a name in ``COMMIT_PRIMITIVES`` or
 builds a ``WindowsActionBackend`` with ``allow_outward`` / ``allow_destructive``.
-WhatsApp and email executors land in later phases.
+Email sends go through ``commit_email`` + ``email_executor``; WhatsApp lands later.
 """
 from __future__ import annotations
 
@@ -124,5 +124,23 @@ def desktop_executor(
         else:
             backend = factory(allow_outward=True, task_context=task_context, **extra)
         return backend.execute(action)
+
+    return run
+
+
+def commit_email(token, broker, reread_digest: Callable[[], str], execute: Callable[[], ActionResult]) -> ActionResult:
+    """Commit one approved email: ``reread_digest`` fetches the draft from Gmail
+    again, so a draft edited after the card (or a different one) is refused."""
+    return _commit("email send", "email_send", token, broker, reread_digest, execute)
+
+
+def email_executor(client, draft_id: str) -> Callable[[], ActionResult]:
+    """An ``execute`` for commit_email: sends exactly that saved draft, once."""
+
+    def run() -> ActionResult:
+        sent_id = client.send_draft(draft_id)
+        if not sent_id:
+            return ActionResult(False, "Gmail did not confirm the send; check Sent before trying again")
+        return ActionResult(True, f"sent (message {sent_id})")
 
     return run
