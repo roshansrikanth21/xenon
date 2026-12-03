@@ -42,6 +42,7 @@ video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:s
 .bottom{position:fixed;left:28px;right:28px;bottom:24px;display:flex;justify-content:space-between;align-items:flex-end;pointer-events:none;gap:20px}
 #hint{color:var(--fg);letter-spacing:.08em;max-width:60vw;line-height:1.6}
 #state{color:var(--holo);letter-spacing:.24em;font-size:10px;margin-bottom:6px}
+#stats{position:fixed;left:28px;bottom:96px;display:none;flex-direction:column;gap:3px;padding:10px 14px;background:var(--glass);border:1px solid var(--holo-3);border-left:2px solid var(--gold);backdrop-filter:blur(6px);font:10px var(--mono);letter-spacing:.14em;color:var(--fg);white-space:pre;pointer-events:none}#stats.on{display:flex}#stats b{color:var(--gold);font-weight:600;letter-spacing:.24em;margin-bottom:4px}
 #toast{position:fixed;left:50%;top:84px;transform:translate(-50%,-8px);opacity:0;transition:.35s;color:var(--holo);font-size:14px;letter-spacing:.04em;
   text-shadow:0 0 12px rgba(111,243,255,.5);text-align:center;max-width:70vw;pointer-events:none}
 #toast.on{opacity:1;transform:translate(-50%,0)}
@@ -99,7 +100,7 @@ video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:s
   <div><div id="state">PRESS START</div><div id="hint"></div></div>
   <div class="k" style="text-align:right;line-height:1.8">Pinch &amp; hold · menu<br>Fist · move · Point &amp; flick · spin<br>H · guide · M · menu</div>
 </div>
-<div id="toast"></div><div id="card"></div><div id="tray"></div><div id="menu"></div><div id="debug"></div>
+<div id="toast"></div><div id="stats"></div><div id="card"></div><div id="tray"></div><div id="menu"></div><div id="debug"></div>
 <div id="guide"><div class="gwrap">
   <div class="k">Xenon Holo · Guide</div><h2>Your hands are the controller.</h2>
   <div class="gsec"><h3>01 · SET UP</h3>

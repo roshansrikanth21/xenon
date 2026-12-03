@@ -192,6 +192,28 @@ def resample_pcm16(pcm: bytes, from_rate: int, to_rate: int) -> bytes:
     return out.tobytes()
 
 
+
+def voice_detector() -> UtteranceDetector:
+    """The endpointer the voice loop uses, with the user's env tuning.
+
+    One definition shared by ``voice`` and ``verify --noise/--latency``, so a
+    hardware check measures exactly what the assistant runs. Adaptive: with
+    music playing, speech is whatever rises clearly above the music, and a
+    sentence ends when it falls back to it.
+    """
+    def number(name: str, default, kind):
+        try:
+            return kind(os.environ.get(name, default))
+        except (TypeError, ValueError):
+            return default
+
+    return UtteranceDetector(
+        threshold=number("XENON_VAD_THRESHOLD", 0.015, float),
+        silence_ms=min(max(number("XENON_SILENCE_MS", 350, int), 120), 2000),
+        min_speech_ms=200,
+        adaptive=True,
+    )
+
 class Transcriber(Protocol):
     def transcribe(self, pcm: bytes, sample_rate: int) -> str: ...
 

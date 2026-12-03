@@ -42,11 +42,17 @@
       and SAPI speaker, persists them in `%APPDATA%\xenon\audio.json`, and
       `xenon audio --settings` opens a picker with a real test. The same two
       pickers are in the Music widget settings, Audio tab.
-- [ ] **Packaging.** `xenon` console entry point done (`pip install -e .`),
-      and package data now ships Holo's modules and the 3D models. Still no
-      installer/exe or voice autostart.
-- [ ] **Noisy-room VAD / mic-in-the-loop latency.** Energy endpointer still
-      unproven outside a quiet room.
+- [x] **Packaging.** `xenon` console entry point, package data for Holo and
+      the models, and `scripts\install.ps1` (venv + extras + check + optional
+      start at sign-in). Voice already starts with the orb (`--no-voice` /
+      `XENON_VOICE_AUTO=0` to opt out). A single-file `.exe` is not planned:
+      faster-whisper and the UIA stack make it huge and fragile.
+- [ ] **Noisy-room VAD / mic-in-the-loop latency.** The tools exist now:
+      `xenon verify --noise` (15 s of room sound through the real endpointer,
+      counts false utterances) and `xenon verify --latency` (Xenon speaks, the
+      mic hears it: endpoint and speech-to-text times). **Needs a run by the
+      user**: on 2026-12-03 the Realtek mic array delivered pure silence (muted
+      or Windows mic access off), so nothing could be measured.
 - [x] **Docs refresh.** README tray/hotkey lines corrected; the shared fixture
       layer exists (`tests/fixtures.py`) and TODO is ticked.
 - [ ] **Rotate the Groq key** that was pasted into chat earlier.
@@ -78,8 +84,11 @@ open items. The top ones:
       quality doesn't reopen the camera; restartTracking can die silently;
       inference runs even without a new video frame. (Also: paintSettings no
       longer relabels card buttons; quality shows `AUTO (HIGH)`.)
-- [ ] **Parity extras:** reactor stats panel, slot tether and snap flash,
-      two-hand grip move/rotate, forearm/elbow panel (pose tracking).
+- [x] **Parity extras:** reactor stats panel, slot tether and snap flash,
+      two-hand grip (move with the midpoint, turn with the angle, scale with
+      the spread; the reactor keeps two fists for its explode accordion).
+- [ ] **Forearm/elbow panel** (MediaPipe pose tracking at HIGH quality). Not
+      started: a second model on a laptop already at ~95% RAM needs measuring.
 - [ ] **Live webcam session** by the user, including the palm-up flip, the
       twist dial and fist accordion on the reactor, and two-hand pinch/resize.
       These were checked in simulation and in the browser without a camera.

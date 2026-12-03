@@ -9,11 +9,14 @@ other half. It touches the actual machine and prints what really happened:
     python -m xenon verify --speak    # say one sentence through SAPI
     python -m xenon verify --duck     # duck other apps for 1.5 s, then restore
     python -m xenon verify --all      # all of the above
+    python -m xenon verify --noise    # 15 s of room noise: does the endpointer false-trigger?
+    python -m xenon verify --latency  # Xenon speaks, the mic hears it: endpoint + STT time
 
 Exit code is 0 unless a check that should work actually failed.
 """
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -139,6 +142,137 @@ def check_ducker(duck: bool = False, seconds: float = 1.5) -> Check:
     return _result("ducker", PASS, f"ducked and restored {count} app session(s) for {seconds:.1f}s")
 
 
+def _open_mic():
+    from xenon import audio_settings
+    from xenon.audio import MicrophoneSource
+
+    return MicrophoneSource(device=audio_settings.current_input())
+
+
+def check_noise(seconds: float = 15.0, source=None, detector=None, clock=time.monotonic) -> Check:
+    """Listen to the room (stay quiet) with the voice loop's own endpointer.
+
+    Every utterance it closes in silence is a false trigger: in voice mode that
+    is a needless Whisper run, and in always-listening mode a possible command.
+    This is how the energy endpointer is judged in a noisy room (fan, TV,
+    keyboard, music) before deciding whether to replace it with WebRTC VAD.
+    """
+    from xenon.audio import voice_detector
+
+    try:
+        source = source or _open_mic()
+    except Exception as error:
+        return _result("noise", FAIL, f"microphone unavailable: {error}")
+    detector = detector or voice_detector()
+    triggers, onsets, levels, was = 0, 0, [], False
+    try:
+        deadline = clock() + max(1.0, seconds)
+        while clock() < deadline:
+            frame = source.read_frame()
+            if frame:
+                levels.append(math.sqrt(sum(v * v for v in frame) / len(frame)))
+            if detector.feed(frame) is not None:
+                triggers += 1
+            if detector.speaking and not was:
+                onsets += 1
+            was = detector.speaking
+    except Exception as error:
+        return _result("noise", FAIL, f"capture failed: {error}")
+    finally:
+        try:
+            source.close()
+        except Exception:
+            pass
+    levels.sort()
+    median = levels[len(levels) // 2] if levels else 0.0
+    detail = (f"{seconds:.0f}s: median level {median:.4f}, floor {getattr(detector, 'noise_floor', 0.0):.4f}, "
+              f"{onsets} onset(s), {triggers} false utterance(s)")
+    if not levels or levels[-1] == 0.0:
+        # every sample exactly zero: no real room is that quiet, the input is muted or blocked
+        return _result("noise", FAIL, detail + " - the microphone delivered pure silence (muted, privacy switch, "
+                       "or Windows mic access off for desktop apps); nothing was measured")
+    if triggers:
+        return _result("noise", FAIL, detail + " - raise XENON_VAD_THRESHOLD, or this room needs a real VAD")
+    return _result("noise", PASS, detail)
+
+
+LATENCY_PHRASE = "Xenon, what time is it in Tokyo right now?"
+
+
+def check_latency(source=None, speaker=None, transcriber=None, detector=None,
+                  clock=time.monotonic, timeout: float = 12.0) -> Check:
+    """Mic in the loop, end to end: Xenon says a sentence through the speakers
+    while the microphone listens through the real endpointer and Whisper.
+
+    Reports the time from the end of the spoken sentence to (a) the endpointer
+    closing the utterance and (b) the transcript being ready, which is what a
+    user feels as "I stopped talking, it understood". Needs speakers the mic can
+    hear (not headphones).
+    """
+    import threading
+
+    from xenon.audio import SapiSpeaker, voice_detector
+
+    try:
+        source = source or _open_mic()
+        speaker = speaker or SapiSpeaker()
+        if transcriber is None:
+            from xenon.audio import WhisperTranscriber
+
+            transcriber = WhisperTranscriber(os.environ.get("XENON_WHISPER_MODEL", "base.en"),
+                                             os.environ.get("XENON_WHISPER_DEVICE", "cpu"),
+                                             os.environ.get("XENON_WHISPER_COMPUTE", "int8"))
+        t0 = clock()
+        if hasattr(transcriber, "warmup"):
+            transcriber.warmup()
+        load_ms = (clock() - t0) * 1000
+    except Exception as error:
+        return _result("latency", FAIL, f"setup failed: {error}")
+    detector = detector or voice_detector()
+    spoken: dict = {}
+
+    def talk() -> None:
+        try:
+            speaker.speak(LATENCY_PHRASE)
+        except Exception as error:
+            spoken["error"] = error
+        spoken["end"] = clock()
+
+    pcm = None
+    try:
+        for _ in range(10):                 # settle the adaptive floor on the room first
+            detector.feed(source.read_frame())
+        threading.Thread(target=talk, daemon=True, name="xenon-verify-talk").start()
+        deadline = clock() + timeout
+        while clock() < deadline and pcm is None:
+            pcm = detector.feed(source.read_frame())
+        endpoint = clock()
+    except Exception as error:
+        return _result("latency", FAIL, f"capture failed: {error}")
+    finally:
+        try:
+            source.close()
+        except Exception:
+            pass
+    if "error" in spoken:
+        return _result("latency", FAIL, f"speak failed: {spoken['error']}")
+    if pcm is None:
+        return _result("latency", FAIL, "the microphone never heard the sentence (headphones? mic muted?)")
+    try:
+        text = transcriber.transcribe(pcm, getattr(source, "sample_rate", 16000))
+    except Exception as error:
+        return _result("latency", FAIL, f"transcription failed: {error}")
+    done = clock()
+    end = spoken.get("end", endpoint)
+    words = {w.strip(",.?!").lower() for w in LATENCY_PHRASE.split()}
+    heard = {w.strip(",.?!").lower() for w in text.split()}
+    match = len(words & heard) / len(words)
+    detail = (f"endpoint {max(0.0, endpoint - end) * 1000:.0f} ms after speech, "
+              f"STT {(done - endpoint) * 1000:.0f} ms, total {max(0.0, done - end) * 1000:.0f} ms "
+              f"(model load {load_ms:.0f} ms); heard {text!r} ({match:.0%} words)")
+    return _result("latency", PASS if match >= 0.5 else FAIL, detail)
+
+
 def check_uia() -> Check:
     try:
         from pywinauto.uia_defines import IUIA
@@ -160,8 +294,10 @@ def check_profile() -> Check:
     return _result("profile", PASS, path)
 
 
-def run(speak: bool = False, record: bool = False, duck: bool = False) -> list[Check]:
-    return [
+def run(speak: bool = False, record: bool = False, duck: bool = False,
+        noise: bool = False, latency: bool = False) -> list[Check]:
+    extra = ([check_noise()] if noise else []) + ([check_latency()] if latency else [])
+    return extra + [
         check_platform(),
         check_voice_deps(),
         check_sapi(speak=speak),

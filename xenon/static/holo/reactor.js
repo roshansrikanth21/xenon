@@ -286,6 +286,17 @@ export default function create(ctx) {
   // the parts follow the hands (0 assembled .. 1 exploded) instead of jumping;
   // letting go commits to whichever side of half-way the dial is on.
   let dial = null, dialShown = 0, accord = null;
+  // Tethers: while a part is dragged, a line runs from it to its slot; it turns
+  // gold once a drop would snap. A ring flashes on the slot when a part snaps home.
+  const tethers = [0, 1].map(() => {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    const l = noRay(new THREE.Line(g, new THREE.LineDashedMaterial({color: HOLO, transparent: true, opacity: 0, dashSize: .05, gapSize: .035, depthWrite: false, depthTest: false})));
+    l.renderOrder = 9; l.visible = false; labelLayer.add(l); return l;
+  });
+  const snapRing = noRay(new THREE.Mesh(new THREE.RingGeometry(.16, .19, 48),
+    new THREE.MeshBasicMaterial({color: GOLD, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, depthTest: false})));
+  snapRing.renderOrder = 9; snapRing.visible = false; labelLayer.add(snapRing);
+  let snapK = 0; const snapQ = new THREE.Quaternion();
   const drags = {};      // hand index -> {part, offset, goal}
   const TILT = {home: [D(6), D(-16)], exp: [D(14), D(-40)]};
 
@@ -361,7 +372,10 @@ export default function create(ctx) {
     drop: safe(hand => {
       const k = hand && hand.i != null ? hand.i : 0, d = drags[k]; if (!d) return; delete drags[k];
       const p = d.part, pos = p.obj.position;
-      if (shouldSnap([pos.x, pos.y, pos.z], [p.expP.x, p.expP.y, p.expP.z])) { tween(p, p.expP, p.expQ, 0, .5); p.state = 'slot'; p.pulse = .6; }
+      if (shouldSnap([pos.x, pos.y, pos.z], [p.expP.x, p.expP.y, p.expP.z])) {
+        tween(p, p.expP, p.expQ, 0, .5); p.state = 'slot'; p.pulse = .6; p.flash = 1;
+        snapRing.position.copy(p.expP); snapK = 1;
+      }
       else { p.state = 'free'; ctx.toast(p.def.name + ' parked · drop it near its slot to snap back'); }
     }),
     manipulable: () => reactor,
@@ -371,6 +385,20 @@ export default function create(ctx) {
     twist: safe(dir => run(gestureAction(exploded, 'twist', dir))),
     // main.js: skip wrist rotation of the held reactor; here a wrist turn means explode/assemble
     twistOwnsRotation: true,
+    // main.js: two fists are this mode's explode accordion, not a two-hand grip
+    twoFistsOwned: true,
+    // stats panel (main.js renders {title, lines} in a small glass panel)
+    stats: () => {
+      const free = parts.filter(p => p.state === 'free').length, held = Object.keys(drags).length;
+      const state = dial !== null ? `DIALLING ${Math.round(dial * 100)}%` : exploded ? 'EXPLODED' : 'SEALED';
+      return {title: 'XR-7 · TOROIDAL CELL', lines: [
+        `STATE    ${state}`,
+        `EXPLODE  ${Math.round(explodeAmt * 100)}%`,
+        `CHARGE   ${Math.round(charge * 100)}%`,
+        `PARTS    ${parts.length - free}/${parts.length} SEATED${held ? ` · ${held} HELD` : ''}`,
+        `SCALE    ${(reactor.scale.x / BASE_SCALE).toFixed(2)}x`,
+      ]};
+    },
     // Optional mode hook (main.js forwards hands' 'twistMove'): accum is the
     // wrist turn since the fist settled, in radians, CCW negative. 0.9 rad is
     // where the discrete 'twist' fires, so the dial reaches the end exactly then.
@@ -455,6 +483,19 @@ export default function create(ctx) {
       if (coreHalo) { coreHalo.scale.setScalar(1.15 + charge * .7); coreHalo.material.opacity = .25 + charge * .55; }
       if (coreDisc) coreDisc.material.opacity = .45 + charge * .45;
       spinners.forEach(s => { s.obj.rotation[s.axis] += dt * s.speed * (1 + explodeAmt * 1.5); });
+
+      // tethers from dragged parts to their slots, and the snap ring
+      const ds = Object.values(drags);
+      tethers.forEach((l, i) => {
+        const d = ds[i]; l.visible = !!d; if (!d) return;
+        const o = d.part.obj.position, sl = d.part.expP, a = l.geometry.getAttribute('position');
+        a.setXYZ(0, o.x, o.y, o.z); a.setXYZ(1, sl.x, sl.y, sl.z); a.needsUpdate = true; l.computeLineDistances();
+        const near = shouldSnap([o.x, o.y, o.z], [sl.x, sl.y, sl.z]);
+        l.material.color.set(near ? GOLD : HOLO); l.material.opacity = near ? .95 : .55;
+      });
+      snapK = Math.max(0, snapK - dt * 2.2); snapRing.visible = snapK > 0;
+      if (snapRing.visible) { snapRing.material.opacity = snapK; snapRing.scale.setScalar(1 + (1 - snapK) * 1.6); // face the camera: undo the tilt's world rotation, then take the camera's
+        labelLayer.getWorldQuaternion(snapQ).invert(); snapRing.quaternion.copy(snapQ.multiply(ctx.camera.quaternion)); }
 
       // labels
       const show = !!(ctx.labels && ctx.labels()) && exploded;

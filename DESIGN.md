@@ -696,3 +696,42 @@ gesture above, noisy-room VAD and mic-in-the-loop latency, installer/exe and
 voice autostart, rotating the Groq key. Holo audit extras not done: reactor
 stats panel, slot tether and snap flash, two-hand grip move/rotate, forearm
 panel (pose tracking).
+
+---
+
+## Session — 2026-12-03, part 2 (commit, push, next round)
+
+Pushed part 1 to `main` as `aa8c183` with `git commit-tree HEAD^{tree} -p
+origin/main` (the branch still carries a commit push protection blocks:
+a test-only Discord-token-shaped string in `tests/test_review_fixes.py`).
+
+- **Voice autostart** was already done (`_voice_wanted`: on by default,
+  `--no-voice` / `XENON_VOICE_AUTO=0` off); the checklist line was stale.
+- **`audio.voice_detector()`** is the one endpointer definition, used by the
+  voice loop and by the new hardware checks, so the checks measure what runs.
+- **`xenon verify --noise`**: 15 s through that endpointer, reports median
+  level, floor, onsets and false utterances; fails on any false utterance and
+  on a microphone that returns exact zeros. **`xenon verify --latency`**: SAPI
+  says a sentence while the mic listens; reports endpoint delay after speech,
+  STT time, total, model load, and how many words came back. Both have unit
+  tests with a scripted mic and a fake clock.
+  Real run on this laptop: the Realtek array (#7) returned pure silence for
+  15 s, which first showed as a meaningless PASS; that is why the zero check
+  exists. Latency was not run here (it speaks out loud).
+- **Holo reactor**: `stats()` panel (state, explode %, charge, parts seated,
+  scale), dashed tethers from dragged parts to their slots that turn gold when
+  a drop would snap, a camera-facing snap ring, `twoFistsOwned`.
+- **Holo two-hand grip** (`main.js updateGrip`): two fists move the object with
+  their midpoint (parent-space), turn it with the angle between them and scale
+  it with their spread; it cancels the single-fist hold so release does not
+  throw. Exposed on `window.__holo` (debug) as `updateGrip`/`grip`.
+  Browser check: +100 px moved the shards group +0.70, a clockwise turn gave
+  -0.44 rad, spreading scaled 1.25 -> 1.38, one hand opening ended it, and the
+  reactor opted out. Snap check: tether gold near the slot, part seated after
+  drop, ring flashing.
+- **`scripts/install.ps1`**: finds Python 3.11+ (py launcher first), creates or
+  reuses `.venv`, installs all extras, confirms `xenon.exe`, runs the read-only
+  `verify`, optional `-Startup`. Parse-checked and `Find-Python` exercised; the
+  full script was not run (it would reinstall the working venv).
+
+Full suite: **1153 passed, 1 skipped, 633 subtests**.

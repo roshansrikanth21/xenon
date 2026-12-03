@@ -183,7 +183,7 @@ Typical results:
 - `focus_window` matches on window titles, so two windows of the same app with the
   same title are ambiguous. Xenon refuses to type if focus moved after the focus
   step, but it cannot tell two identically titled windows apart.
-- `voice` opens a small always-on-top status window (listening / heard / working / speaking). There is no installer or `.exe` yet: install with `pip install -e .` and start the orb from the Startup shortcut or a terminal.
+- `voice` opens a small always-on-top status window (listening / heard / working / speaking). There is no `.exe` yet; `scripts\install.ps1` sets up the venv, every extra, the `xenon` command and (with `-Startup`) the orb at sign-in.
 - This has only run on one Windows 11 machine, with an English wake word.
 
 ## Quick start
@@ -192,6 +192,8 @@ Typical results:
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev,capture,uia]"
+# or everything at once, plus a health check:
+#   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 [-Startup]
 python -m pytest -q
 python -m xenon doctor
 python -m xenon screen

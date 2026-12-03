@@ -1059,14 +1059,9 @@ def _orb_voice_runner(config):
         source = MicrophoneSource(device=mic)
 
         def make_detector():
-            # Adaptive: with music playing, speech is whatever rises clearly
-            # above the music, and a sentence ends when it falls back to it.
-            return UtteranceDetector(
-                threshold=env_number("XENON_VAD_THRESHOLD", 0.015, float),
-                silence_ms=min(max(env_number("XENON_SILENCE_MS", 350, int), 120), 2000),
-                min_speech_ms=200,
-                adaptive=True,
-            )
+            from xenon.audio import voice_detector
+
+            return voice_detector()
 
         detector = make_detector()
         transcriber = WhisperTranscriber(
@@ -1347,6 +1342,8 @@ def _verify(args: argparse.Namespace) -> int:
             speak=everything or bool(getattr(args, "speak", False)),
             record=everything or bool(getattr(args, "mic", False)),
             duck=everything or bool(getattr(args, "duck", False)),
+            noise=bool(getattr(args, "noise", False)),
+            latency=bool(getattr(args, "latency", False)),
         )
     )
 
@@ -2802,6 +2799,10 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("--mic", action="store_true", help="open the microphone for one second")
     verify.add_argument("--duck", action="store_true", help="duck other apps for 1.5 s, then restore")
     verify.add_argument("--all", action="store_true", help="run every hardware check")
+    verify.add_argument("--noise", action="store_true",
+                        help="listen to the room for 15 s (stay quiet) and count false voice triggers")
+    verify.add_argument("--latency", action="store_true",
+                        help="Xenon speaks a sentence, the mic hears it: endpoint and speech-to-text time")
     verify.set_defaults(handler=_verify)
 
     audio = subparsers.add_parser(

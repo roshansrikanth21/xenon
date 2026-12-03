@@ -163,7 +163,7 @@ function setMode(id) {
   closeCard(); setTray(null);
   mode = next; scene.add(mode.group); mode.enter && mode.enter();
   $('modeName').textContent = mode.label; $('hint').textContent = mode.hint || '';
-  manip = null; spinVel.set(0, 0); closeMenu(); cueState = null; throwing = null; holding = false; resizing = false;
+  manip = null; spinVel.set(0, 0); closeMenu(); cueState = null; throwing = null; holding = false; resizing = false; grip = null;
   try { localStorage.setItem('xholo-mode', id); } catch (e) {}
 }
 
@@ -382,7 +382,7 @@ hands.on('fistStart', ({hand}) => {
   fistVel.set(0, 0); fistAt = 0; holding = !!manip; holdIdx = hand.i; if (manip && manip === throwing) throwing = null;
 });
 hands.on('fistMove', ({hand, dx, dy, dAngle, now: tNow}) => {
-  if (!manip || (holding && hand.i !== holdIdx)) return;
+  if (grip || !manip || (holding && hand.i !== holdIdx)) return;     // a two-hand grip owns the object
   const depth = manip.getWorldPosition(new THREE.Vector3());
   const a = ctx.planePoint(hand.centerScreen.x - dx, hand.centerScreen.y - dy, depth.z), b = ctx.planePoint(hand.centerScreen.x, hand.centerScreen.y, depth.z);
   // The hand moves in world units, but manip.position is in its parent's space: a shard's holder
@@ -397,6 +397,30 @@ hands.on('fistMove', ({hand, dx, dy, dAngle, now: tNow}) => {
   // a mode whose wrist turn means something else (the reactor's explode dial) keeps its rotation
   if (!(mode && mode.twistOwnsRotation)) manip.rotation.z += dAngle * 0.9;
 });
+// Two-hand grip: two fists on an object move it with their midpoint, turn it
+// with the angle between them and scale it with their distance. A mode that
+// uses two fists itself (the reactor's explode accordion) opts out.
+let grip = null;
+function updateGrip(hs) {
+  const two = hs.length === 2 && hs[0].fist && hs[1].fist && mode && !mode.twoFistsOwned;
+  if (!two) { grip = null; return; }
+  const a = hs[0].centerScreen, b = hs[1].centerScreen;
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, ang = Math.atan2(b.y - a.y, b.x - a.x), dist = Math.max(20, Math.hypot(b.x - a.x, b.y - a.y));
+  if (!grip) {
+    const hit = pick(mx, my);
+    const obj = (mode.manipulable && mode.manipulable(hit && hit.obj)) || mode.group;
+    if (!obj) return;
+    const z = obj.getWorldPosition(new THREE.Vector3()).z;
+    holding = false; throwing = null;            // the single-fist hold ends here and must not throw on release
+    grip = {obj, z, mid0: ctx.planePoint(mx, my, z), ang0: ang, dist0: dist, pos0: obj.position.clone(), rot0: obj.rotation.z, s0: obj.scale.x};
+    manip = obj; return;
+  }
+  const g = grip, p = ctx.planePoint(mx, my, g.z), k = 1 / parentScale(g.obj);
+  g.obj.position.set(g.pos0.x + (p.x - g.mid0.x) * k, g.pos0.y + (p.y - g.mid0.y) * k, g.pos0.z);
+  let dA = ang - g.ang0; if (dA > Math.PI) dA -= 2 * Math.PI; if (dA < -Math.PI) dA += 2 * Math.PI;
+  g.obj.rotation.z = g.rot0 - dA;                // screen y points down, so a clockwise turn is a negative z rotation
+  g.obj.scale.setScalar(THREE.MathUtils.clamp(g.s0 * dist / g.dist0, 0.25, 4));
+}
 hands.on('twistMove', ({dAngle, total, accum}) => { if (mode && mode.twistMove) mode.twistMove(dAngle, total, accum); });
 hands.on('fistEnd', ({hand} = {}) => {
   if (mode && mode.twistEnd) { try { mode.twistEnd(); } catch (e) { console.error(e); } }
@@ -555,7 +579,15 @@ $('go').addEventListener('click', async () => {
   $('state').textContent = 'READY · PINCH & HOLD FOR THE MENU';
 });
 
-let lastObjState = '', rec = [], lastVideoTime = -1;
+let lastObjState = '', rec = [], lastVideoTime = -1, statsAt = 0, statsText = '';
+// A mode may describe itself (mode.stats() -> {title, lines[]}); refreshed 4x a second, not per frame.
+function paintStats(now) {
+  if (now - statsAt < 250) return; statsAt = now;
+  const el = $('stats'); if (!el) return;
+  let st = null; try { st = mode && mode.stats ? mode.stats() : null; } catch (e) { st = null; }
+  const text = st ? `<b>${esc(st.title)}</b>` + (st.lines || []).map(l => `<span>${esc(l)}</span>`).join('') : '';
+  if (text !== statsText) { statsText = text; el.innerHTML = text; el.classList.toggle('on', !!text); }
+}
 // D (debug) then R saves the last 120 frames of hand landmarks, for tuning gestures.
 function saveRecording() {
   if (!rec.length) { toast('Nothing recorded yet · show your hands with DEBUG on'); return; }
@@ -576,11 +608,13 @@ function checkSpeed() {
 }
 function loop() {
   const dt = Math.min(0.05, clock.getDelta()), t = clock.elapsedTime, now = performance.now();
+  paintStats(now);
   // Only run the tracker on a new camera frame: the screen refreshes faster than most webcams
   // (60-144 Hz vs 30 fps), and running inference on the same frame again is wasted GPU time.
   if (tracker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
     const res = tracker.detectForVideo(video, now); const hs = hands.update(res, now);
+    updateGrip(hs);
     const h0 = hs[0];
     if (mode && mode.hover) { const hit = h0 && (h0.point || !h0.fist) ? pick(h0.screen.x, h0.screen.y) : null; const o = hit && hit.obj; if (o !== hovered || (hit && mode.hoverEvery)) { hovered = o; mode.hover(o, hit); } }
     $('state').textContent = hs.length ? (hs.map(h => h.pinch ? 'PINCH' : h.fist ? 'FIST' : h.point ? 'POINT' : h.palm ? (h.palmUp ? 'PALM UP' : 'PALM') : 'HAND').join(' · ')) : 'SHOW YOUR HANDS';
@@ -614,5 +648,5 @@ let first = 'xenon'; try { first = localStorage.getItem('xholo-mode') || 'xenon'
 setMode(MODES[first] ? first : 'xenon');
 loop();
 // Test hook (only with ?debug): drive gestures with recorded or synthetic landmarks.
-if (params.has('debug')) window.__holo = {hands, MODES, setMode, mode: () => mode, openMenu, pick, camera, THREE, act, S,
+if (params.has('debug')) window.__holo = {hands, MODES, setMode, mode: () => mode, openMenu, pick, camera, THREE, act, S, updateGrip, grip: () => grip,
   throwState: () => ({throwing: !!throwing, v: throwVel.length(), fv: fistVel.length(), holding, manip: manip && manip.uuid})};
