@@ -160,7 +160,7 @@ class ChokePointTests(unittest.TestCase):
         self.assertIn("send_message", names)
         self.assertIn("send_draft", names)
         self.assertEqual(gate.COMMIT_PRIMITIVES,
-                         frozenset({"_invoke_send", "send_draft", "send_message", "commit_primitive"}))
+                         frozenset({"_invoke_send", "send_draft", "send_message", "commit_primitive", "send_continue"}))
 
 
 if __name__ == "__main__":

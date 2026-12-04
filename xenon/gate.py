@@ -9,7 +9,8 @@ the digest of what is on screen now equal to the digest the card showed.
 ``tests/test_gate.py`` scans every module with the AST and fails the build
 if anything other than this file calls a name in ``COMMIT_PRIMITIVES`` or
 builds a ``WindowsActionBackend`` with ``allow_outward`` / ``allow_destructive``.
-Email sends go through ``commit_email`` + ``email_executor``; WhatsApp lands later.
+Email sends go through ``commit_email`` + ``email_executor``; typing "continue"
+into Claude Desktop through ``commit_claude_continue``; WhatsApp lands later.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from typing import Callable
 
 from xenon.actions import Action, ActionContext, ActionResult
 
-COMMIT_PRIMITIVES = frozenset({"_invoke_send", "send_draft", "send_message", "commit_primitive"})
+COMMIT_PRIMITIVES = frozenset({"_invoke_send", "send_draft", "send_message", "commit_primitive", "send_continue"})
 
 
 class CommitRefused(Exception):
@@ -142,5 +143,20 @@ def email_executor(client, draft_id: str) -> Callable[[], ActionResult]:
         if not sent_id:
             return ActionResult(False, "Gmail did not confirm the send; check Sent before trying again")
         return ActionResult(True, f"sent (message {sent_id})")
+
+    return run
+
+
+def commit_claude_continue(token, broker, reread_digest: Callable[[], str], execute: Callable[[], ActionResult]) -> ActionResult:
+    """Commit one approved "continue" into the Claude Desktop app: ``reread_digest``
+    finds the Claude window again, so a closed or different window is refused."""
+    return _commit("claude continue", "claude_continue", token, broker, reread_digest, execute)
+
+
+def claude_desktop_executor(typer, window) -> Callable[[], ActionResult]:
+    """An ``execute`` for commit_claude_continue: focus that window, type once."""
+
+    def run() -> ActionResult:
+        return ActionResult(True, typer.send_continue(window))
 
     return run

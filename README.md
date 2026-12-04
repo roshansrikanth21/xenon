@@ -388,6 +388,33 @@ xenon gmail status
   settings. Tokens live in `%APPDATA%\xenon\gmail.json`; `xenon gmail logout`
   forgets them.
 
+### Claude duet (Xenon hands work to Claude)
+
+Say "ask claude to tidy the tests" to the orb, or type
+`xenon claude ask "tidy the tests" --cwd D:\myproject`. Xenon runs headless
+Claude Code (`claude -p`) and keeps the session. If Claude answers with a usage
+limit, Xenon reads the reset time from the message (for example "resets 3pm
+(Asia/Kolkata)" or "try again in 2h 13m"), parks the job, and when the limit has
+reset it says `continue` to the same session. Then the answer shows in the task panel.
+
+- With the orb running, a duet loop checks every minute. Without the orb, use
+  `xenon claude watch` or `xenon claude ask ... --wait`. `xenon claude jobs`
+  lists jobs; `xenon claude cancel <id>` stops one.
+- **Claude Desktop:** every 5 minutes, if the Claude app is open, Xenon reads
+  its window (UI Automation, then Windows OCR of the window) for a limit
+  banner. Once the reset time has passed you get a card: "Claude's limit
+  has reset: type continue?". Only after you click it does Xenon focus Claude
+  and type `continue` + Enter. `xenon claude check` reads the window once. OCR
+  needs the Claude window visible on screen (not minimised or covered).
+- Claude works in `%APPDATA%\xenon\claude_work` unless you pass `--cwd` or set
+  `XENON_CLAUDE_CWD`. Permission mode is `default` (Claude asks before
+  editing, which headless means it won't); set `XENON_CLAUDE_MODE=acceptEdits`
+  to let it edit files in that folder. Xenon never passes
+  `--dangerously-skip-permissions`.
+- Turn off: `XENON_CLAUDE_DUET=off` (the whole loop) or `XENON_CLAUDE_WATCH=off`
+  (only the Desktop window reads). Window text stays on this PC; only the limit
+  line is kept in `%APPDATA%\xenon\claude_jobs.json`.
+
 ### Tray icon
 
 With `pip install -e ".[orb]"`, the orb also puts an icon in the notification

@@ -68,6 +68,11 @@ def parse(text: str) -> Intent | None:
     mail = gmail.parse(raw)
     if mail is not None and mail.kind == "send":
         return Intent("do", goal=re.sub(r"^(?i:please|ok|okay|hey)\s*,?\s+", "", raw).rstrip(".!"), raw=raw)
+    # "ask claude to tidy the tests" hands work to Claude (xenon.claude_duet).
+    from xenon import claude_duet
+
+    if claude_duet.parse_ask(raw) is not None:
+        return Intent("do", goal=re.sub(r"^(?i:please|ok|okay|hey)\s*,?\s+", "", raw).rstrip("."), raw=raw)
     if raw.rstrip().endswith("?"):
         return None  # "do you have...?" is a question
     match = re.match(r"(?i)^do\s+(.+)$", re.sub(r"^(?i:please|ok|okay)\s*,?\s+", "", raw))

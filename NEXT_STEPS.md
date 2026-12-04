@@ -106,6 +106,10 @@ model routing (`router.py`), desktop bridge (`desktop.py`), OCR/vision fallback.
 - [ ] **Gmail live setup by the user:** create the Desktop OAuth client, then
       `xenon gmail login --client-file <json>` and try "check my email".
 - [ ] **WhatsApp** via UI Automation behind the same card + gate.
-- [ ] **Claude delegation** (`claude -p`, "Open in Claude"); needs `claude auth login`.
+- [x] **Claude duet**: `claude -p` delegation with session resume; a usage limit
+      parks the job and Xenon says continue after the reset (headless), or asks on a
+      card before typing continue into Claude Desktop (window read by UIA/OCR).
+- [ ] **Claude duet live check of a real limit**: wait for an actual limit message and
+      confirm the reset parse on both paths; "Open in Claude" for new prompts is still open.
 - [ ] **Desktop agent loop**, **tutor / guide mode**, **outer agent**.
 

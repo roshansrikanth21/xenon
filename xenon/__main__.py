@@ -1003,9 +1003,136 @@ def _mail_task(command, goal: str, origin: str, tools, client_factory=None, agen
     return run
 
 
-def _make_orb_task(goal: str, origin: str, tools, config):
-    from xenon import gmail
+def _claude_ask_task(prompt: str, tools, store=None, runner=None, agent_check=None):
+    """Hand ``prompt`` to headless Claude; a usage limit parks the job and the
+    orb's duet scheduler says "continue" after the reset."""
 
+    def run(task) -> str:
+        from xenon import claude_duet
+
+        check = agent_check
+        if check is None:
+            from xenon.killswitch import agent_allowed as check
+        allowed, why = check()
+        if not allowed:
+            return f"I can't do that: {why}."
+        task.progress("Asking Claude")
+        _job, message = claude_duet.start(prompt, store=store, runner=runner, cancel=task.cancel)
+        return message
+
+    return run
+
+
+def _claude_resume_task(job_id: str, tools, store=None, runner=None, typer=None, windows=None):
+    """Pick a parked Claude job back up after its limit reset.
+
+    Headless: ``claude -p --resume <session> continue``. Claude Desktop: a card
+    first, then ``gate.commit_claude_continue`` focuses the window and types.
+    """
+
+    def run(task) -> str:
+        import uuid
+
+        from xenon import claude_duet, gate
+        from xenon.approvals import Field, PendingAction
+
+        jobs = store or claude_duet.JobStore()
+        job = jobs.get(job_id)
+        if job is None or job.state in {"done", "failed"}:
+            return "That Claude job is already finished."
+        if job.mode == "headless":
+            task.progress("Claude's limit has reset; continuing")
+            try:
+                message = claude_duet.resume(job, jobs, runner=runner, cancel=task.cancel)
+            except claude_duet.ClaudeUnavailable as error:
+                job.state, job.result = "waiting", str(error)
+                jobs.put(job)
+                return f"I can't reach Claude: {error}."
+            return f"Claude continued: {message}"
+
+        def find():
+            return windows() if windows is not None else claude_duet.find_windows()
+
+        found = find()
+        if not found:
+            job.state, job.result = "failed", "Claude Desktop was closed when the limit reset"
+            jobs.put(job)
+            return "Claude's limit has reset, but Claude Desktop isn't open."
+        window = found[0]
+        digest = claude_duet.desktop_digest(job, window)
+        fields = (
+            Field("App", f"Claude Desktop: {window.title}", "xenon"),
+            Field("Types", "continue, then Enter", "xenon"),
+            Field("Claude said", job.limit_line or "usage limit reached", "claude"),
+        )
+        if tools.caps is not None:
+            tools.caps.start_task(task.task_id, 1)
+        pending = PendingAction(
+            action_id=uuid.uuid4().hex[:16], kind="claude_continue", risk=Risk.OUTWARD,
+            title="Claude's limit has reset: type continue?", fields=fields, digest=digest,
+            badges=(), voice_ok=False, task_id=getattr(task, "task_id", ""),
+        )
+        token = tools.broker.request(pending, cancel=task.cancel)
+        if token is None:
+            job.state, job.result = "failed", "you didn't approve the continue"
+            jobs.put(job)
+            return "Okay, I won't type into Claude."
+        try:
+            undo_s = max(0.0, float(os.environ.get("XENON_UNDO_S", "5")))
+        except ValueError:
+            undo_s = 5.0
+        if not tools.undo("Typing continue into Claude", undo_s, task.cancel):
+            job.state, job.result = "failed", "undone"
+            jobs.put(job)
+            return "Undone; nothing was typed."
+
+        def reread() -> str:
+            live = [w for w in find() if w.handle == window.handle]
+            if not live:
+                raise LookupError("the Claude window is gone")
+            return claude_duet.desktop_digest(job, live[0])
+
+        try:
+            result = gate.commit_claude_continue(
+                token, tools.broker, reread,
+                gate.claude_desktop_executor(typer or claude_duet.DesktopTyper(), window),
+            )
+        except gate.CommitRefused as refusal:
+            job.state, job.result = "failed", str(refusal)
+            jobs.put(job)
+            return str(refusal)
+        job.state = "done" if result.ok else "failed"
+        job.result = result.detail
+        jobs.put(job)
+        return "Told Claude to continue." if result.ok else f"Couldn't type into Claude: {result.detail}"
+
+    return run
+
+
+def _start_claude_duet(app):
+    """The orb's duet loop: due jobs come back as tasks (so they show in the
+    task panel, and a Desktop continue gets its card)."""
+    from xenon import claude_duet
+
+    if app.tasks is None or os.environ.get("XENON_CLAUDE_DUET", "").strip().lower() in {"0", "off", "false", "no"}:
+        return None
+    scheduler = claude_duet.Scheduler(on_due=lambda job: app.tasks.submit(f"claude resume {job.id}", origin="duet"))
+    scheduler.start()
+    return scheduler
+
+
+_DUET_RESUME = re.compile(r"^claude resume ([0-9a-f]{8})$")
+
+
+def _make_orb_task(goal: str, origin: str, tools, config):
+    from xenon import claude_duet, gmail
+
+    resume = _DUET_RESUME.match(goal)
+    if resume and origin == "duet":
+        return _claude_resume_task(resume.group(1), tools)
+    prompt = claude_duet.parse_ask(goal)
+    if prompt is not None:
+        return _claude_ask_task(prompt, tools)
     command = gmail.parse(goal)
     if command is not None and command.kind == "send":
         return _mail_task(command, goal, origin, tools)
@@ -1465,6 +1592,90 @@ def _goto(args: argparse.Namespace) -> int:
     return 0 if reply else 1
 
 
+def _claude(args: argparse.Namespace) -> int:
+    """`xenon claude ...`: the duet from a terminal (headless jobs only; a
+    Claude Desktop continue needs the orb's card)."""
+    from datetime import datetime
+
+    from xenon import claude_duet
+
+    store = claude_duet.JobStore()
+    sub = args.claude_command
+
+    def wait_for(job) -> int:
+        while job.state in {"waiting", "resuming"}:
+            left = (job.reset_at or (job.updated + claude_duet.UNKNOWN_RESET_RETRY_S)) + claude_duet.RESET_MARGIN_S - time.time()
+            if left > 0:
+                print(f"waiting {int(left // 60)} min for Claude's limit to reset (Ctrl+C stops; the job stays parked)", flush=True)
+                time.sleep(left)
+            job.state = "resuming"
+            store.put(job)
+            print(claude_duet.resume(job, store), flush=True)
+            job = store.get(job.id) or job
+        return 0 if job.state == "done" else 1
+
+    try:
+        if sub == "ask":
+            job, message = claude_duet.start(" ".join(args.prompt), cwd=args.cwd or None, store=store)
+            print(message, flush=True)
+            if job.state == "waiting" and args.wait:
+                return wait_for(job)
+            return 0 if job.state in {"done", "waiting"} else 1
+        if sub == "jobs":
+            jobs = store.load()
+            if not jobs:
+                print("No Claude jobs yet.")
+            for job in jobs[-20:]:
+                when = claude_duet.describe_reset(job.reset_at) if job.state == "waiting" else ""
+                made = datetime.fromtimestamp(job.created).strftime("%d %b %H:%M")
+                print(f"{job.id}  {job.mode:8} {job.state:8} {made}  {job.prompt[:50]!r} {when}")
+            return 0
+        if sub == "resume":
+            if args.job:
+                job = store.get(args.job)
+                if job is None or job.mode != "headless" or job.state in {"done", "failed"}:
+                    print("No open headless job with that id (`xenon claude jobs` lists them).", file=sys.stderr)
+                    return 2
+                due = [job]
+            else:
+                due = [j for j in store.claim_due() if j.mode == "headless"]
+            if not due:
+                print("Nothing is due yet.")
+            for job in due:
+                print(f"{job.id}: {claude_duet.resume(job, store)}", flush=True)
+            return 0
+        if sub == "wait":
+            job = store.get(args.job)
+            if job is None or job.mode != "headless":
+                print("No headless job with that id (Desktop continues run in the orb).", file=sys.stderr)
+                return 2
+            return wait_for(job)
+        if sub == "watch":
+            print("Watching for Claude limits (Ctrl+C stops). Desktop continues need the orb's card.", flush=True)
+            scheduler = claude_duet.Scheduler(on_due=lambda job: print(
+                f"{job.id}: {claude_duet.resume(job, store)}" if job.mode == "headless" else
+                f"{job.id}: Claude Desktop's limit has reset; open the orb to approve typing continue.", flush=True),
+                store=store)
+            while True:
+                scheduler.tick()
+                time.sleep(claude_duet.watch_interval_s())
+        if sub == "check":
+            _job, message = claude_duet.check_desktop(store)
+            print(message)
+            return 0
+        if sub == "cancel":
+            ok = store.cancel(args.job)
+            print("Cancelled." if ok else "No open job with that id.")
+            return 0 if ok else 2
+    except claude_duet.ClaudeUnavailable as error:
+        print(f"claude: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\nstopped; parked jobs stay in `xenon claude jobs`.")
+        return 130
+    return 2
+
+
 def _gmail(args: argparse.Namespace) -> int:
     from xenon import gmail
 
@@ -1702,6 +1913,10 @@ def _orb(args: argparse.Namespace) -> int:
         task_services=_orb_task_services(config),
     )
     _start_phone_access(app, config)
+    try:
+        _start_claude_duet(app)
+    except Exception as error:  # the orb runs without the duet rather than not at all
+        print(f"claude duet: {error}", file=sys.stderr)
     from xenon import music_settings
 
     if music_settings.load().start_with_orb and os.environ.get("XENON_MUSIC_WIDGET", "").strip().lower() not in {"0", "off", "false", "no"}:
@@ -2362,6 +2577,10 @@ def _voice_fast_reply(
             # Sending needs the orb's approval card; this path has none.
             return "Sending email needs the orb: say it there and approve the card."
         return gmail.run_read(mail_command)
+    from xenon import claude_duet
+
+    if claude_duet.parse_ask(command) is not None:
+        return 'Asking Claude runs in the orb (say it there), or type: xenon claude ask "..."'
 
     fast = fastpath.parse(command)
     if fast is None:
@@ -3000,6 +3219,23 @@ def main(argv: list[str] | None = None) -> int:
     mail_search = mail_sub.add_parser("search", help="search with Gmail's own query syntax")
     mail_search.add_argument("query", nargs="+")
     mail.set_defaults(handler=_gmail)
+
+    duet = subparsers.add_parser("claude", help="hand work to Claude Code; after a usage limit, continue when it resets")
+    duet_sub = duet.add_subparsers(dest="claude_command", required=True)
+    duet_ask = duet_sub.add_parser("ask", help="run a prompt with headless Claude Code (claude -p)")
+    duet_ask.add_argument("prompt", nargs="+")
+    duet_ask.add_argument("--cwd", default="", help="folder Claude works in (default %%APPDATA%%\\xenon\\claude_work)")
+    duet_ask.add_argument("--wait", action="store_true", help="if limited, stay open and continue after the reset")
+    duet_sub.add_parser("jobs", help="list Claude jobs and when parked ones reset")
+    duet_resume = duet_sub.add_parser("resume", help="say continue to due jobs now (or one job by id)")
+    duet_resume.add_argument("job", nargs="?", default="")
+    duet_wait = duet_sub.add_parser("wait", help="wait for one parked job's reset, then continue it")
+    duet_wait.add_argument("job")
+    duet_sub.add_parser("watch", help="keep checking: continue headless jobs as their limits reset")
+    duet_sub.add_parser("check", help="read the Claude Desktop window once for a usage limit")
+    duet_cancel = duet_sub.add_parser("cancel", help="stop waiting on a parked job")
+    duet_cancel.add_argument("job")
+    duet.set_defaults(handler=_claude)
 
     verify = subparsers.add_parser(
         "verify",

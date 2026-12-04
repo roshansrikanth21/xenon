@@ -771,3 +771,49 @@ Gmail first (personal account, official API, his 2026-11-09 answer).
   currently reports that no client is set up). Message contents are spoken but
   not yet given to a model; when summaries are added they must go through
   `untrusted.wrap`.
+
+
+## Session — 2026-12-03, part 4 (Claude duet)
+
+Asked for: "xenon and claude working together", where Xenon prompts Claude and,
+when Claude runs out of credits, works out when they come back (from the
+message or OCR) and says continue.
+
+- `xenon/claude_duet.py`:
+  - `parse_limit` reads every limit shape seen: `...limit reached|<epoch>`,
+    `resets 3pm (Asia/Kolkata)`, `resets 3:30 PM`, `resets Dec 8, 9am`,
+    `resets Thu 9:00 AM`, `try again in 2h 13m` and `out of free messages until 3 PM`.
+  - Only the limit line and the line after it are searched, so a time in the
+    conversation above the banner is never taken as the reset.
+  - No tzdata on this PC: Kolkata, UTC and GMT are fixed offsets, and other
+    zones fall back to local time.
+- Headless path:
+  - `ask()` runs `claude -p --output-format json --permission-mode <mode>`
+    (default, acceptEdits or plan; bypass is never passed).
+  - `start` / `resume` keep the session id. `JobStore.claim_due` marks due jobs
+    "resuming" in the same write, so two loops can't continue one job twice.
+  - We wait 90 s past the stated reset. When no reset time is readable, we try
+    again after 30 min, and give up after 6 attempts.
+- Desktop path:
+  - `check_desktop` finds claude.exe windows and reads them. UI Automation gave
+    only 29 characters of Electron's tree live, so OCR of the window rect runs
+    whenever UIA shows no limit.
+  - The continue is OUTWARD: a `claude_continue` card, the undo strip, then
+    `gate.commit_claude_continue`. That re-finds the same window handle (a
+    closed or replaced window is refused) and calls `DesktopTyper.send_continue`.
+    `send_continue` is now in `COMMIT_PRIMITIVES`.
+  - A banner already answered within 6 h is ignored, so the history it leaves
+    on screen doesn't re-trigger.
+- Orb wiring:
+  - The duet `Scheduler` thread submits due jobs as `claude resume <id>` with
+    origin "duet". Only that origin routes to `_claude_resume_task`; typed text
+    can't.
+  - "ask/tell claude ..." is a `do` intent and goes to `_claude_ask_task`.
+- CLI: `xenon claude ask|jobs|resume|wait|watch|check|cancel`.
+- Verified live:
+  - A real `claude -p` round trip captured the session.
+  - `--resume <session>` remembered the earlier reply.
+  - `xenon claude check` found the Claude window and read 364 characters by OCR.
+  - A real limit message has not been seen yet.
+- Tests: `tests/test_claude_duet.py`. The Desktop path runs through the real
+  broker and gate. Full suite **1191 passed, 1 skipped**.
