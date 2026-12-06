@@ -9,3 +9,8 @@ user's real habit store. Tests that exercise the store build their own
 import os
 
 os.environ["XENON_PATTERNS"] = "off"
+
+# The voice paths build their speaker through neural_tts.make_speaker(). On a
+# PC with the Kokoro model installed it would load the real model and open the
+# real speakers, past the fakes the tests patch into xenon.audio.SapiSpeaker.
+os.environ["XENON_TTS_ENGINE"] = "sapi"

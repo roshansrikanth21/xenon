@@ -9,6 +9,7 @@ from __future__ import annotations
 import array
 import math
 import os
+import re
 import sys
 from collections import deque
 from typing import Callable, Iterable, Protocol, Sequence
@@ -264,19 +265,82 @@ class WhisperTranscriber:
 
     def transcribe(self, pcm: bytes, sample_rate: int) -> str:
         model = self._load()
-        audio = _pcm_to_float(resample_pcm16(pcm, sample_rate, TARGET_SAMPLE_RATE))
+        audio = condition_audio(_pcm_to_float(resample_pcm16(pcm, sample_rate, TARGET_SAMPLE_RATE)))
+        seconds = len(audio) / TARGET_SAMPLE_RATE
         options = {
             "language": self._language,
             "beam_size": self._beam_size,
             "vad_filter": False,
             "condition_on_previous_text": False,
+            # People say about 3 words (~5 tokens) a second. The cap stops
+            # Whisper's "Yes. Yes. Yes. ..." loop on a short clip early.
+            "max_new_tokens": min(440, int(seconds * 10) + 16),
         }
-        # An initial prompt is what makes an invented wake word come back
-        # spelled the way its owner says it ("Xenon", not "See none").
+        # The initial prompt makes an invented wake word come back spelled
+        # the way its owner says it ("Xenon", not "See none"). Written as
+        # commands, it also teaches app and contact names (xenon.speech_vocab).
         if self._initial_prompt:
             options["initial_prompt"] = self._initial_prompt
         segments, _ = model.transcribe(audio, **options)
-        return " ".join(segment.text.strip() for segment in segments).strip()
+        kept = []
+        for segment in segments:
+            no_speech = float(getattr(segment, "no_speech_prob", 0.0) or 0.0)
+            logprob = float(getattr(segment, "avg_logprob", 0.0) or 0.0)
+            if no_speech > 0.6 and logprob < -1.0:
+                continue  # Whisper itself thinks this was not speech
+            kept.append(segment.text.strip())
+        return collapse_repeats(" ".join(kept).strip())
+
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?,])\s+")
+
+
+def collapse_repeats(text: str) -> str:
+    """"Yes. Yes. Yes. Yes." -> "Yes.": a phrase said three or more times in
+    a row is Whisper looping, not the person (two in a row is kept)."""
+    parts = _SENTENCE_SPLIT.split(text)
+    out: list[str] = []
+    run = 0
+    for part in parts:
+        key = re.sub(r"[^a-z0-9 ]", "", part.lower()).strip()
+        if out and key and key == re.sub(r"[^a-z0-9 ]", "", out[-1].lower()).strip():
+            run += 1
+            if run >= 2:
+                continue
+        else:
+            run = 0
+        out.append(part)
+    # A loop cut off mid-phrase by the token cap leaves a stray tail.
+    if len(out) >= 2 and len(parts) - len(out) >= 2:
+        tail = re.sub(r"[^a-z0-9 ]", "", out[-1].lower()).strip()
+        head = re.sub(r"[^a-z0-9 ]", "", out[-2].lower()).strip()
+        if tail and head.startswith(tail):
+            out.pop()
+    collapsed = " ".join(out)
+    # "Yes. Yes." left from a 3+ loop reads as one answer.
+    if len(parts) - len(out) >= 1 and len(out) == 2 and \
+            re.sub(r"[^a-z0-9 ]", "", out[0].lower()) == re.sub(r"[^a-z0-9 ]", "", out[1].lower()):
+        collapsed = out[0]
+    return collapsed.strip().rstrip(",;").strip()
+
+
+def condition_audio(audio):
+    """Remove DC offset and lift a quiet recording to a usable level.
+
+    A laptop mic array often delivers speech peaking at 2-5% of full scale;
+    Whisper copes, but it hears more when the peak sits near -6 dBFS. Gain is
+    capped at 20x so room hiss is never blown up into "speech".
+    """
+    import numpy as np
+
+    if audio is None or len(audio) == 0:
+        return audio
+    audio = np.asarray(audio, dtype=np.float32)
+    audio = audio - float(np.mean(audio))
+    peak = float(np.max(np.abs(audio)))
+    if 0.0 < peak < 0.3:
+        audio = audio * min(20.0, 0.5 / peak)
+    return audio.astype(np.float32)
 
 
 def _default_whisper_factory(name: str, device: str, compute_type: str):

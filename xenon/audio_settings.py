@@ -134,9 +134,10 @@ def test(input_selector=None, output_selector=None, seconds: float = 0.6) -> tup
     be opened. Blocks for a couple of seconds, so call it from a worker thread
     in a UI.
     """
-    from xenon.audio import MicrophoneSource, SapiSpeaker
+    from xenon.audio import MicrophoneSource
+    from xenon.neural_tts import make_speaker
 
-    speaker = SapiSpeaker(output=None if output_selector is None else str(output_selector))
+    speaker = make_speaker(output=None if output_selector is None else str(output_selector))
     speaker.speak("Xenon audio test. You should hear this through the selected speaker.")
 
     peak = None

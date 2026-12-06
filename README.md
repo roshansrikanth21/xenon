@@ -475,15 +475,42 @@ If Xenon hears speech but ignores it, the log and the floating window show
 threshold (`--threshold 0.02`, default `0.015`). Speech recognition accuracy can
 be improved with `XENON_WHISPER_BEAM=5` or `XENON_WHISPER_MODEL=small`.
 
-Speech output uses Windows SAPI and speech input uses faster-whisper, so audio
-never leaves the machine. The first run downloads the Whisper model (about 75 MB
-for `base`); later runs load it in about 2 s and transcribe a few seconds of
-speech in under 10 ms on CPU. Increase accuracy with `XENON_WHISPER_MODEL=small`
-or use `XENON_WHISPER_DEVICE=cuda` when a GPU is available.
+Speech input uses faster-whisper. Speech output uses **Kokoro**, a local neural
+voice, when its files are installed, and Windows SAPI otherwise. Audio never
+leaves the machine.
 
-Whisper does not always spell an invented name the way you say it, so Xenon sends
-a short `initial_prompt` containing the wake word and accepts extra spellings from
-`XENON_WAKE_ALIASES` (default `zenon, see none`).
+**Hearing you (speech to text).** Xenon gives Whisper a short `initial_prompt`
+written as commands: the wake word, the apps it drives, names from
+`%APPDATA%\xenon\contacts.json`, the artists you play most, and anything in
+`%APPDATA%\xenon\vocabulary.txt` (one word or name per line; add friends,
+places and projects there).
+- On the synthetic command benchmark, this cut word errors from 7.3% to 1.9%
+  (clean), 4.6% to 2.5% (quiet) and 9.9% to 6.3% (noisy), at the same speed.
+- Quiet recordings get their DC offset removed and are lifted, by at most 20x.
+- Whisper's "Yes. Yes. Yes..." loops are capped and collapsed, and segments
+  Whisper itself marks as non-speech are dropped.
+- `xenon verify --stt-bench` re-runs the comparison with your settings; no mic
+  is needed.
+- `XENON_WHISPER_PROMPT` overrides the prompt. `XENON_WHISPER_MODEL=small.en`
+  is more accurate but 2-3x slower on the CPU. `XENON_WHISPER_DEVICE=cuda`
+  needs the CUDA 12 cuBLAS and cuDNN libraries.
+- `XENON_WAKE_ALIASES` (default `zenon, see none`) accepts extra spellings of
+  the wake word.
+
+**Speaking (text to speech).**
+- **Kokoro-82M:** about 120 MB in `%APPDATA%\xenon\tts`
+  (`kokoro-v1.0.int8.onnx`, `voices-v1.0.bin`) plus the `kokoro-onnx` package.
+  - It speaks a sentence at a time and keeps the audio device open, so a
+    reply starts in about 0.6-1.1 s on this laptop.
+  - Ducking for barge-in changes the volume mid-word, and stopping cuts the
+    reply at once.
+  - The default voice is `af_heart`. `xenon voice --list-voices` lists them;
+    `xenon voice --say "hello" --voice am_michael` lets you hear one; choose
+    with `XENON_KOKORO_VOICE` and speed with `XENON_KOKORO_SPEED` (default 1.05).
+  - `XENON_TTS_ENGINE=sapi` goes back to David and Zira.
+- **Before speaking,** replies are cleaned up: links become "a link to
+  example.com", markdown and emoji are dropped, "3-5" is read "3 to 5", "e.g."
+  is "for example", and "85%" is "85 percent".
 
 Measure screen-context latency:
 

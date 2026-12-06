@@ -101,6 +101,18 @@ The full list with evidence is in the audit output. The fix workflow script
 Done before: safety core (`gate.py`, approval cards, untrusted wrapping),
 model routing (`router.py`), desktop bridge (`desktop.py`), OCR/vision fallback.
 
+- [x] **Speech quality pass 2:**
+  - Whisper vocabulary prompt (apps, contacts, top artists, `vocabulary.txt`),
+    loop and non-speech guards, and quiet-audio lift.
+  - `xenon verify --stt-bench`: WER 7.3% to 1.9% clean and 9.9% to 6.3% noisy.
+  - Kokoro neural voice with sentence streaming, live volume and fast stop.
+  - Speech text cleanup before speaking.
+- [ ] **Speech, needs you:**
+  - Fix the mic (it records pure zeros), then try the real voice loop and
+    `verify --noise/--latency`.
+  - Add names to `%APPDATA%\xenon\vocabulary.txt`.
+  - Optional: Whisper `small.en` and the CUDA libraries for the GPU (both were
+    declined for now).
 - [x] **Gmail** (official API, personal account): read by voice/CLI, send
       from the orb through a card and `gate.commit_email`.
 - [ ] **Gmail live setup by the user:** create the Desktop OAuth client, then

@@ -817,3 +817,44 @@ message or OCR) and says continue.
   - A real limit message has not been seen yet.
 - Tests: `tests/test_claude_duet.py`. The Desktop path runs through the real
   broker and gate. Full suite **1191 passed, 1 skipped**.
+
+
+## Session — 2026-12-06 (speech: hear better, sound better)
+
+Asked for: fine-tune STT and TTS so Xenon sounds better and understands better.
+He allowed one download, the Kokoro voice. Whisper small.en and the CUDA
+libraries were declined, so Whisper stays `base.en` on the CPU (ctranslate2
+could see the RTX 3050 but `cublas64_12.dll` is missing).
+
+- Measuring: `xenon/speech_bench.py`.
+  - SAPI David and Zira read 12 real commands into 16 kHz WAV, each tested
+    clean, quiet (-24 dB) and noisy (low-passed noise at 10 dB SNR). The score
+    is WER. His mic records zeros, so synthetic speech was the only option; it
+    flatters every model, but the comparison holds.
+  - Hint styles compared on base.en: a comma list of words (hotwords or prompt)
+    helped less than the same words written as commands, which gave 7.3% to
+    3.2% clean. None produced text on silence, hum or a click.
+- STT changes (`audio.WhisperTranscriber`):
+  - `xenon/speech_vocab.py` builds the command-style prompt.
+  - The sentence prompt made one short "yes" loop for 100+ repeats. Now
+    `max_new_tokens` is capped from the clip length and `collapse_repeats`
+    removes 3+ consecutive repeats; two in a row are kept.
+  - Segments with no_speech > 0.6 and avg_logprob < -1.0 are dropped.
+  - `condition_audio` removes DC offset and lifts quiet audio, at most 20x.
+  - Beam 5 was slightly better in noise and worse on clean, so beam stays 1.
+  - Result with his real vocabulary: 1.9 / 2.5 / 6.3% (clean / quiet / noisy)
+    against 7.3 / 4.6 / 9.9% before, at the same ~1 s per clip. The remaining
+    misses are names he hasn't added (Bengaluru, Priya, The Weeknd).
+- TTS: `xenon/neural_tts.py` KokoroSpeaker, with the same surface as
+  SapiSpeaker.
+  - Measured: about 2.4x faster than real time; 8 ONNX threads beat the
+    default. Opening the device cost 0.56 s per reply, so the stream stays open.
+  - Time to first audio went from 2.4 s to 0.6-1.1 s, by chunking the first
+    sentence at a comma.
+  - Volume is applied in the callback, so barge-in ducking still works.
+  - `make_speaker` falls back to SAPI. Tests pin `XENON_TTS_ENGINE=sapi` in
+    conftest: the installed model otherwise loaded under the voice-loop fakes
+    and crashed the run.
+- `xenon/speech_text.py` cleans replies for speaking; `_speakable` uses it.
+- CLI: `xenon voice --say/--voice/--list-voices`, `xenon verify --stt-bench`.
+- Tests: `tests/test_speech_quality.py`. Full suite 1207 passed, 1 skipped.

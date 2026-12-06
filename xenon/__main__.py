@@ -205,15 +205,26 @@ def _voice(args: argparse.Namespace) -> int:
         return 0
 
     if getattr(args, "list_voices", False):
+        from xenon import neural_tts
         from xenon.audio import list_voices
 
+        if neural_tts.available():
+            speaker = neural_tts.KokoroSpeaker()
+            names = sorted(v for v in speaker._kokoro().get_voices() if v[:3] in {"af_", "am_", "bf_", "bm_"})
+            print(f"Kokoro (in use, voice {speaker.voice}): " + ", ".join(names))
+            print("  pick with XENON_KOKORO_VOICE=<name>; hear one with: xenon voice --say \"hello\" --voice am_michael")
         voices = list_voices()
-        if not voices:
-            print("no SAPI voices found", file=sys.stderr)
-            return 1
-        for voice in voices:
-            print(voice)
-        print("pick one with XENON_TTS_VOICE=<name>", file=sys.stderr)
+        print("SAPI: " + (", ".join(voices) if voices else "none") + "  (XENON_TTS_ENGINE=sapi, XENON_TTS_VOICE=<name>)")
+        return 0
+
+    if getattr(args, "say", None):
+        from xenon.neural_tts import KokoroSpeaker, available, make_speaker
+        from xenon.speech_text import for_speech
+
+        speaker = KokoroSpeaker(voice=args.tts_voice) if args.tts_voice and available() else make_speaker()
+        speaker.speak(for_speech(args.say))
+        if hasattr(speaker, "close"):
+            speaker.close()
         return 0
 
     config = chat_config_from_env()
@@ -1314,7 +1325,9 @@ def _orb_voice_runner(config):
 
         mic = audio_settings.current_input()
         hooks.state("thinking", "loading speech model")
-        speaker = SapiSpeaker()
+        from xenon.neural_tts import make_speaker
+
+        speaker = make_speaker()
         source = MicrophoneSource(device=mic)
 
         def make_detector():
@@ -1327,9 +1340,7 @@ def _orb_voice_runner(config):
             os.environ.get("XENON_WHISPER_MODEL", "base.en"),
             os.environ.get("XENON_WHISPER_DEVICE", "cpu"),
             os.environ.get("XENON_WHISPER_COMPUTE", "int8"),
-            initial_prompt=os.environ.get(
-                "XENON_WHISPER_PROMPT", _whisper_hint(wake_word)
-            ),
+            initial_prompt=os.environ.get("XENON_WHISPER_PROMPT") or _speech_prompt(wake_word),
             beam_size=env_number("XENON_WHISPER_BEAM", 1, int),
             language=os.environ.get("XENON_WHISPER_LANGUAGE", "en"),
         )
@@ -1337,10 +1348,12 @@ def _orb_voice_runner(config):
         # in the background while the orb is already showing "loading voice".
         if os.environ.get("XENON_WHISPER_WARMUP", "on").strip().lower() not in {"0", "off", "false", "no"}:
             def warm():
-                try:
-                    transcriber.warmup()
-                except Exception:
-                    pass
+                for part in (transcriber, speaker):
+                    try:
+                        if hasattr(part, "warmup"):
+                            part.warmup()
+                    except Exception:
+                        pass
             threading.Thread(target=warm, daemon=True, name="xenon-whisper-warm").start()
         store = MemoryStore(os.environ.get("XENON_DB_PATH", DEFAULT_DB_PATH))
         # Without a model, open/switch/search still work through the fast path.
@@ -1737,6 +1750,8 @@ def _gmail(args: argparse.Namespace) -> int:
 def _verify(args: argparse.Namespace) -> int:
     from xenon.verify import report, run
 
+    if getattr(args, "stt_bench", False):
+        return _stt_bench()
     everything = bool(getattr(args, "all", False))
     return report(
         run(
@@ -1747,6 +1762,34 @@ def _verify(args: argparse.Namespace) -> int:
             latency=bool(getattr(args, "latency", False)),
         )
     )
+
+
+def _stt_bench() -> int:
+    """`xenon verify --stt-bench`: the old hint against the vocabulary hint,
+    on synthetic commands (clean, quiet, noisy); no microphone needed."""
+    from xenon import speech_bench
+    from xenon.audio import WhisperTranscriber
+
+    model = os.environ.get("XENON_WHISPER_MODEL", "base.en")
+    device = os.environ.get("XENON_WHISPER_DEVICE", "cpu")
+    compute = os.environ.get("XENON_WHISPER_COMPUTE", "int8")
+    wake = os.environ.get("XENON_WAKE_WORD", "xenon")
+    try:
+        beam = int(os.environ.get("XENON_WHISPER_BEAM", "1"))
+    except ValueError:
+        beam = 1
+    settings = {
+        f"{model}, wake-word hint only": WhisperTranscriber(model, device, compute, initial_prompt=_whisper_hint(wake), beam_size=beam),
+        f"{model}, your vocabulary (in use)": WhisperTranscriber(
+            model, device, compute, initial_prompt=os.environ.get("XENON_WHISPER_PROMPT") or _speech_prompt(wake), beam_size=beam),
+    }
+    print("Synthesising test commands with the SAPI voices and transcribing them (a minute or two)...", flush=True)
+    scores = speech_bench.run(settings)
+    print(speech_bench.format_scores(scores))
+    for score in scores[-1:]:
+        for said, heard in score.misses:
+            print(f"  missed  {said!r} -> {heard!r}")
+    return 0
 
 
 def _audio(args: argparse.Namespace) -> int:
@@ -2653,10 +2696,21 @@ def _whisper_hint(wake_word: str) -> str:
     return f"Hey {wake_word.capitalize()}."
 
 
+def _speech_prompt(wake_word: str) -> str:
+    """Whisper's spelling hint: wake word, apps, contacts, top artists."""
+    try:
+        from xenon.speech_vocab import build_prompt
+
+        return build_prompt(wake_word)
+    except Exception:
+        return _whisper_hint(wake_word)
+
+
 def _speakable(text: str) -> str:
-    """Drop markdown punctuation that sounds wrong through SAPI."""
-    cleaned = re.sub(r"[`*_#>|~]", " ", text)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    """Links, markdown, symbols and abbreviations rewritten to read aloud well."""
+    from xenon.speech_text import for_speech
+
+    return for_speech(text)
 
 
 # After speech ends, Windows still has a moment of audio in its output buffer.
@@ -3249,6 +3303,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="listen to the room for 15 s (stay quiet) and count false voice triggers")
     verify.add_argument("--latency", action="store_true",
                         help="Xenon speaks a sentence, the mic hears it: endpoint and speech-to-text time")
+    verify.add_argument("--stt-bench", action="store_true",
+                        help="speech-to-text accuracy on synthetic commands (clean, quiet, noisy); no mic needed")
     verify.set_defaults(handler=_verify)
 
     audio = subparsers.add_parser(
@@ -3269,7 +3325,9 @@ def main(argv: list[str] | None = None) -> int:
     voice.add_argument("--always", action="store_true", help="dispatch every sentence without a wake word (default)")
     voice.add_argument("--wake", action="store_true", help="require the wake word again")
     voice.add_argument("--list-mics", action="store_true", help="list input devices and exit")
-    voice.add_argument("--list-voices", action="store_true", help="list installed SAPI voices and exit")
+    voice.add_argument("--list-voices", action="store_true", help="list the Kokoro and SAPI voices and exit")
+    voice.add_argument("--say", default=None, help="speak this sentence with the current voice and exit")
+    voice.add_argument("--voice", dest="tts_voice", default="", help="with --say: try another Kokoro voice")
     voice.set_defaults(handler=_voice)
 
     search = subparsers.add_parser("search", help="search the web (DuckDuckGo)")
